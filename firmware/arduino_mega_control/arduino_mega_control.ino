@@ -2,9 +2,11 @@
 #include <stdlib.h>
 #include <string.h>
 
-// --- Pin Definitions (Update if Nurul/Cenk specify alternate PWM pins) ---
+// --- Pin & Motor Polarity Definitions ---
 constexpr uint8_t LEFT_ESC_PIN = 9;
 constexpr uint8_t RIGHT_ESC_PIN = 10;
+constexpr int LEFT_DIR = 1;    // +1 = normal polarity
+constexpr int RIGHT_DIR = -1;  // -1 = inverted polarity for mirrored chassis mounting
 
 // --- Mtronics Viper Marine 15A ESC PWM Bounds (microseconds) ---
 constexpr int PWM_MIN_US = 1000;      // Full reverse
@@ -69,13 +71,13 @@ float clampFloat(float val, float low, float high) {
   return val;
 }
 
-int speedToMicroseconds(float normSpeed) {
-  float clamped = clampFloat(normSpeed, -1.0f, 1.0f);
+int speedToMicroseconds(float normSpeed, int dirSign) {
+  float signedSpeed = clampFloat(normSpeed * static_cast<float>(dirSign), -1.0f, 1.0f);
   // Deadband around 0.0 to prevent ESC crawl
-  if (clamped > -0.01f && clamped < 0.01f) {
+  if (signedSpeed > -0.01f && signedSpeed < 0.01f) {
     return PWM_NEUTRAL_US;
   }
-  return PWM_NEUTRAL_US + static_cast<int>(clamped * 500.0f);
+  return PWM_NEUTRAL_US + static_cast<int>(signedSpeed * 500.0f);
 }
 
 void applyNeutralFailsafe() {
@@ -93,8 +95,8 @@ void parsePacket(const char* packet) {
   float leftCmd = static_cast<float>(strtod(packet, nullptr));
   float rightCmd = static_cast<float>(strtod(commaPtr + 1, nullptr));
 
-  int leftUs = speedToMicroseconds(leftCmd);
-  int rightUs = speedToMicroseconds(rightCmd);
+  int leftUs = speedToMicroseconds(leftCmd, LEFT_DIR);
+  int rightUs = speedToMicroseconds(rightCmd, RIGHT_DIR);
 
   leftEsc.writeMicroseconds(leftUs);
   rightEsc.writeMicroseconds(rightUs);

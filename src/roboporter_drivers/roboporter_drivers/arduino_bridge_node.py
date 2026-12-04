@@ -90,8 +90,18 @@ class ArduinoBridgeNode(Node):
          retries automatically if the USB cable is unplugged/reconnected.
         """
         try:
-            self.ser = serial.Serial(self.port, self.baud, timeout=0.01)
+            ser = serial.Serial()
+            ser.port = self.port
+            ser.baudrate = self.baud
+            ser.timeout = 0.01
+            ser.dtr = False
+            ser.rts = False
+            ser.open()
+            self.ser = ser
             self.get_logger().info(f'Connected to Arduino serial on {self.port} @ {self.baud} baud')
+            # self.ser = ser
+            # self.ser = serial.Serial(self.port, self.baud, timeout=0.01)
+            # self.get_logger().info(f'Connected to Arduino serial on {self.port} @ {self.baud} baud')
         except serial.SerialException as exc:
             self.ser = None
             self.get_logger().warn(f'Serial port {self.port} unavailable ({exc}); will retry...')
