@@ -1,0 +1,165 @@
+{
+  "configById": {
+    "3D!lidar": {
+      "followTf": "laser_frame",
+      "followMode": "follow-pose",
+      "cameraState": {
+        "perspective": false,
+        "distance": 12,
+        "phi": 0,
+        "thetaOffset": 0,
+        "target": [
+          0,
+          0,
+          0
+        ],
+        "targetOffset": [
+          0,
+          0,
+          0
+        ],
+        "targetOrientation": [
+          0,
+          0,
+          0,
+          1
+        ],
+        "fovy": 45,
+        "near": 0.01,
+        "far": 1000
+      },
+      "topics": {
+        "/scan": {
+          "visible": true
+        }
+      }
+    },
+    "RawMessages!health": {
+      "topicPath": "/sys_health",
+      "diffEnabled": false,
+      "diffMethod": "custom",
+      "diffTopicPath": "",
+      "showFullMessageForDiff": false
+    },
+    "Plot!battery": {
+      "paths": [
+        {
+          "value": "/battery_status.data",
+          "label": "Battery reading",
+          "color": "#e9b65a",
+          "enabled": true,
+          "showLine": true,
+          "timestampMethod": "receiveTime"
+        }
+      ],
+      "xAxisVal": "timestamp",
+      "showXAxisLabels": true,
+      "showYAxisLabels": true,
+      "showLegend": true,
+      "legendDisplay": "floating",
+      "isSynced": true
+    },
+    "Plot!range": {
+      "paths": [
+        {
+          "value": "/ultrasonic/ranges.range",
+          "label": "Ultrasonic range (m)",
+          "color": "#49bfae",
+          "enabled": true,
+          "showLine": true,
+          "timestampMethod": "receiveTime"
+        }
+      ],
+      "xAxisVal": "timestamp",
+      "showXAxisLabels": true,
+      "showYAxisLabels": true,
+      "showLegend": true,
+      "legendDisplay": "floating",
+      "isSynced": true
+    },
+    "Plot!linear": {
+      "paths": [
+        {
+          "value": "/odom.twist.twist.linear.x",
+          "label": "Odometry forward speed (m/s)",
+          "color": "#4ebfc5",
+          "enabled": true,
+          "showLine": true,
+          "timestampMethod": "receiveTime"
+        },
+        {
+          "value": "/cmd_vel.linear.x",
+          "label": "Commanded forward speed (m/s)",
+          "color": "#efa65a",
+          "enabled": true,
+          "showLine": true,
+          "timestampMethod": "receiveTime"
+        }
+      ],
+      "xAxisVal": "timestamp",
+      "showXAxisLabels": true,
+      "showYAxisLabels": true,
+      "showLegend": true,
+      "legendDisplay": "floating",
+      "isSynced": true
+    },
+    "Plot!angular": {
+      "paths": [
+        {
+          "value": "/odom.twist.twist.angular.z",
+          "label": "Odometry yaw rate (rad/s)",
+          "color": "#4ebfc5",
+          "enabled": true,
+          "showLine": true,
+          "timestampMethod": "receiveTime"
+        },
+        {
+          "value": "/cmd_vel.angular.z",
+          "label": "Commanded yaw rate (rad/s)",
+          "color": "#efa65a",
+          "enabled": true,
+          "showLine": true,
+          "timestampMethod": "receiveTime"
+        }
+      ],
+      "xAxisVal": "timestamp",
+      "showXAxisLabels": true,
+      "showYAxisLabels": true,
+      "showLegend": true,
+      "legendDisplay": "floating",
+      "isSynced": true
+    }
+  },
+  "globalVariables": {},
+  "userNodes": {},
+  "linkedGlobalVariables": [],
+  "playbackConfig": {
+    "speed": 1
+  },
+  "layout": {
+    "direction": "column",
+    "splitPercentage": 65,
+    "first": {
+      "direction": "row",
+      "splitPercentage": 64,
+      "first": "3D!lidar",
+      "second": {
+        "direction": "column",
+        "splitPercentage": 30,
+        "first": "RawMessages!health",
+        "second": {
+          "direction": "column",
+          "splitPercentage": 50,
+          "first": "Plot!battery",
+          "second": "Plot!range"
+        }
+      }
+    },
+    "second": {
+      "direction": "row",
+      "splitPercentage": 50,
+      "first": "Plot!linear",
+      "second": "Plot!angular"
+    }
+  }
+}
