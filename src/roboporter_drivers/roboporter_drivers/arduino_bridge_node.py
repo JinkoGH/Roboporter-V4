@@ -2,66 +2,151 @@
 Arduino Hardware Serial Bridge Node for Roboporter V4.
 
 Acts as the translation layer between high-level ROS 2 velocity commands and the
- low-level Arduino Mega 2560 R3 microcontroller over USB serial (/dev/ttyACM1):
+ low-level Arduino Mega 2560 R3 microcontroller over USB serial:
   1. Subscribes to `/cmd_vel` (geometry_msgs/msg/Twist) from `cmd_vel_mux`.
   2. Converts body-frame linear (vx) and angular (wz) velocities into normalized
       differential-drive left/right motor commands in the range [-1.0, 1.0].
-  3. Transmits framed ASCII packets `<L_speed,R_speed\n>` at 25 Hz (115200 baud).
-  4. Reads incoming `<L_ticks,R_ticks,battery_v\n>` telemetry frames (gracefully
-      handling `0,0,0.0` placeholder values during open-loop operation before
-      AMT102-V encoders are installed) and publishes `/odom` and `/battery_status`.
+  3. Transmits framed ASCII packets `<L_speed,R_speed>\n` at 25 Hz (115200 baud).
+  4. Reads incoming `<L_ticks,R_ticks,battery_v>` telemetry frames and publishes
+      `/odom` and `/battery_status`.
+
+Matching firmware: firmware/arduino_mega_control/arduino_mega_control.ino
+ (prints `<READY>` after ESC arming, then `<L,R,V>` telemetry every 40 ms).
+
+IMPORTANT - "talk only while the Arduino is talking" handshake
+--------------------------------------------------------------
+Opening the USB serial port toggles DTR, which RESETS the Arduino Mega. After a
+ reset the Mega 2560 runs its STK500v2 bootloader. If ANY byte arrives during the
+ bootloader window, the bootloader enters programming mode and only leaves it
+ after ~1 s of complete silence on the line. Streaming packets immediately after
+ opening the port therefore traps the board in the bootloader: the sketch never
+ starts and pins 9/10 produce no servo pulses.
+
+This node therefore sends NOTHING until it has received a valid frame from the
+ running sketch (`<READY>` or a telemetry frame). If telemetry stops for longer
+ than `link_timeout_sec` (Arduino reset by a brown-out, cable glitch, etc.) it
+ stops transmitting again so the bootloader can time out and the sketch restarts.
+
+Compatibility notes (ROS 2 Lyrical / Python 3.14):
+ - Logger uses `.warning()`; the deprecated `.warn()` alias no longer exists.
+ - Ctrl-C may surface as `ExternalShutdownException` rather than KeyboardInterrupt.
 """
 
-import serial
+import glob
+import os
+
 import rclpy
-import math
-from rclpy.node import Node
+import serial
 from geometry_msgs.msg import Twist
 from nav_msgs.msg import Odometry
+from rcl_interfaces.msg import ParameterDescriptor
+from rclpy.executors import ExternalShutdownException
+from rclpy.node import Node
 from std_msgs.msg import Float32
-from std_srvs.srv import Trigger, SetBool
+from std_srvs.srv import SetBool, Trigger
+
+MAX_FRAME_LEN = 128  # bytes; longer "frames" are treated as line noise
+
 
 def clamp(val: float, low: float, high: float) -> float:
-    """Constrains `val` strictly within `[low, high]` so PWM commands never overflow."""
+    """Constrain `val` within `[low, high]` so PWM commands never overflow."""
     return max(low, min(high, val))
 
 
+def extract_frames(buf: bytearray) -> list:
+    """
+    Pull every complete `<...>` frame out of `buf` (modified in place).
+
+    Bytes outside frames (CR/LF, partial lines, bootloader noise) are discarded.
+    An unfinished frame at the end is kept for the next call. Oversized
+    garbage is dropped so the buffer can never grow without bound.
+    """
+    frames = []
+    while True:
+        start = buf.find(b'<')
+        if start < 0:
+            buf.clear()
+            break
+        end = buf.find(b'>', start + 1)
+        if end < 0:
+            del buf[:start]                 # keep only the partial frame
+            if len(buf) > MAX_FRAME_LEN:    # no valid frame is this long -> garbage
+                buf.clear()
+            break
+        # If another '<' appears before '>', the earlier frame was truncated.
+        inner_start = buf.rfind(b'<', start, end)
+        frames.append(bytes(buf[inner_start + 1:end]).decode('ascii', errors='ignore'))
+        del buf[:end + 1]
+    return frames
+
+
+def format_command(left: float, right: float) -> bytes:
+    """Build the `<L,R>\\n` packet the firmware's readSerialStream() expects."""
+    return f'<{left:.3f},{right:.3f}>\n'.encode('ascii')
+
 
 class ArduinoBridgeNode(Node):
+    """Bridges /cmd_vel to the Arduino Mega over USB serial and publishes telemetry."""
+
     def __init__(self):
         super().__init__('arduino_bridge_node')
 
-        # 1. Declare & Load ROS 2 Parameters (overridable via CLI or YAML)
-        self.declare_parameter('serial_port', '/dev/ttyACM1')     # Udev symlink for Arduino Mega
-        self.declare_parameter('baud_rate', 115200)               # Must match Serial.begin(115200) in firmware
-        self.declare_parameter('tx_rate_hz', 25.0)                # Serial packet transmit frequency (40 ms period)
-        self.declare_parameter('wheel_separation_m', 0.45)        # Track width W between left & right wheels (m)
-        self.declare_parameter('max_linear_speed_mps', 0.50)      # Speed corresponding to full +/-1.0 motor command
-        self.declare_parameter('cmd_timeout_sec', 0.25)           # Local failsafe timeout if /cmd_vel stalls (250 ms)
+        # 1. Declare & Load ROS 2 Parameters (overridable via CLI or YAML).
+        #    Numeric parameters use dynamic typing so `-p tx_rate_hz:=25` (an int)
+        #    does not crash the node with InvalidParameterTypeException.
+        def num():
+            return ParameterDescriptor(dynamic_typing=True)   # fresh object per parameter
+
+        self.declare_parameter('serial_port', '/dev/ttyACM1')          # Arduino port (or a /dev/serial/by-id path)
+        self.declare_parameter('auto_detect_port', True)               # Fall back to first Arduino if serial_port missing
+        self.declare_parameter('baud_rate', 115200, num())               # Must match Serial.begin(115200) in firmware
+        self.declare_parameter('tx_rate_hz', 25.0, num())                # Serial packet transmit frequency (40 ms period)
+        self.declare_parameter('wheel_separation_m', 0.45, num())        # Track width W between left & right wheels (m)
+        self.declare_parameter('max_linear_speed_mps', 0.50, num())      # Speed corresponding to full +/-1.0 motor command
+        self.declare_parameter('cmd_timeout_sec', 0.25, num())           # Send zero if /cmd_vel stalls for this long
+        self.declare_parameter('link_timeout_sec', 0.5, num())           # Stop TX if no frames from Arduino for this long
+        self.declare_parameter('reconnect_period_sec', 1.0, num())       # How often to retry opening the port
 
         # 2. Internal State Variables
-        self.port = self.get_parameter('serial_port').value
-        self.baud = self.get_parameter('baud_rate').value
-        self.tx_rate = self.get_parameter('tx_rate_hz').value
-        self.wheel_sep = self.get_parameter('wheel_separation_m').value
-        self.max_speed = self.get_parameter('max_linear_speed_mps').value
-        self.cmd_timeout = self.get_parameter('cmd_timeout_sec').value
+        self.port_param = str(self.get_parameter('serial_port').value)
+        self.auto_detect = bool(self.get_parameter('auto_detect_port').value)
+        self.baud = int(self.get_parameter('baud_rate').value)
+        self.tx_rate = float(self.get_parameter('tx_rate_hz').value)
+        self.wheel_sep = float(self.get_parameter('wheel_separation_m').value)
+        self.max_speed = float(self.get_parameter('max_linear_speed_mps').value)
+        self.cmd_timeout = float(self.get_parameter('cmd_timeout_sec').value)
+        self.link_timeout = float(self.get_parameter('link_timeout_sec').value)
+        self.reconnect_period = float(self.get_parameter('reconnect_period_sec').value)
+
+        if self.tx_rate <= 0.0:
+            raise ValueError('tx_rate_hz must be > 0')
+        if self.max_speed <= 0.0:
+            raise ValueError('max_linear_speed_mps must be > 0')
+        # A link timeout shorter than ~3 telemetry periods would flap on normal jitter.
+        min_link = 3.0 / self.tx_rate
+        if self.link_timeout < min_link:
+            self.get_logger().warning(
+                f'link_timeout_sec={self.link_timeout} is too short; using {min_link:.2f} s')
+            self.link_timeout = min_link
 
         self.ser = None
+        self.port = self.port_param
+        self.rx_buf = bytearray()
         self.last_cmd = Twist()
         self.last_cmd_time = None
+        self.last_rx_time = None        # last time a valid frame arrived from the sketch
+        self.link_up = False            # True only while the sketch is talking to us
+        self.open_time = None
+        self.last_connect_attempt = None
+        self.last_wait_warn = None
+        self.boot_count = 0             # number of <READY> banners seen (Arduino boots)
         self.left_ticks = 0
         self.right_ticks = 0
 
         # 3. Subscribers, Publishers & Services
-        # Inputs from cmd_vel_mux
         self.create_subscription(Twist, '/cmd_vel', self._cmd_cb, 10)
-
-        # Outputs to encoders 
         self.odom_pub = self.create_publisher(Odometry, '/odom', 10)
         self.batt_pub = self.create_publisher(Float32, '/battery_status', 10)
-
-        # Services: Opeator controls to Foxglove Studio & ROS CLI
         self.create_service(Trigger, '/reset_odometry', self._reset_odom_cb)
         self.create_service(SetBool, '/calibrate_encoders', self._calibrate_cb)
 
@@ -71,7 +156,7 @@ class ArduinoBridgeNode(Node):
 
         # 5. Convert incoming 1024 CDR ticks into linear velocity and integrated pose
         # self.declare_parameter('counts_per_rev', 1024.0)   # 256 PPR * 4x quadrature
-        # self.declare_parameter('wheel_radius_m', 130)    
+        # self.declare_parameter('wheel_radius_m', 130)
         # self.cpr = self.get_parameter('counts_per_rev').value
         # self.wheel_r = self.get_parameter('wheel_radius_m').value
         # self.prev_left_ticks = None
@@ -81,21 +166,66 @@ class ArduinoBridgeNode(Node):
         # self.y = 0.0
         # self.theta = 0.0
 
+    # ------------------------------------------------------------------ helpers
+    def _age_sec(self, now, stamp) -> float:
+        """Seconds elapsed between ROS Time `stamp` and `now`."""
+        return (now - stamp).nanoseconds * 1e-9
+
+    # ------------------------------------------------------------------- serial
+    def _resolve_port(self) -> str:
+        """Return the configured port, or an auto-detected Arduino if it is missing."""
+        if os.path.exists(self.port_param) or not self.auto_detect:
+            return self.port_param
+        candidates = sorted(glob.glob('/dev/serial/by-id/*Arduino*')) + sorted(glob.glob('/dev/ttyACM*'))
+        if candidates:
+            self.get_logger().warning(
+                f'{self.port_param} does not exist; trying auto-detected port {candidates[0]}. '
+                'Set the serial_port parameter to silence this.',
+                throttle_duration_sec=10.0)
+            return candidates[0]
+        return self.port_param
+
     def _connect_serial(self):
         """
-        Attempts to open the USB serial port to the Arduino Mega.
+        Open the USB serial port to the Arduino Mega.
 
-        Uses a short read timeout (10 ms) so `readline()` never blocks the ROS 2
-         event loop, and catches `SerialException` so the node stays alive and
-         retries automatically if the USB cable is unplugged/reconnected.
+        Opening the port resets the Mega (DTR). That is expected: we stay SILENT
+         until the sketch reports in, so the bootloader can exit normally.
         """
+        self.last_connect_attempt = self.get_clock().now()
+        self.port = self._resolve_port()
         try:
-            self.ser = serial.Serial(self.port, self.baud, timeout=0.01)
-            self.get_logger().info(f'Connected to Arduino serial on {self.port} @ {self.baud} baud')
-        except serial.SerialException as exc:
+            # exclusive=True: refuse to share the port with another process
+            # (e.g. a second copy of this node or the Arduino Serial Monitor).
+            self.ser = serial.Serial(self.port, self.baud, timeout=0, write_timeout=0.05,
+                                     exclusive=True)
+            self.ser.reset_input_buffer()
+            self.rx_buf.clear()
+            self.link_up = False
+            self.last_rx_time = None
+            self.open_time = self.get_clock().now()
+            self.last_wait_warn = self.open_time
+            self.get_logger().info(
+                f'Opened {self.port} @ {self.baud} baud - waiting for Arduino to boot '
+                '(bootloader + 2.5 s ESC arming). No commands are sent until it reports in.')
+        except (serial.SerialException, OSError, ValueError) as exc:
             self.ser = None
-            self.get_logger().warn(f'Serial port {self.port} unavailable ({exc}); will retry...')
+            self.get_logger().warning(
+                f'Serial port {self.port} unavailable ({exc}); retrying every '
+                f'{self.reconnect_period:.1f} s...',
+                throttle_duration_sec=5.0)
 
+    def _close_serial(self):
+        """Close the port (if open) and mark the link as down."""
+        try:
+            if self.ser is not None:
+                self.ser.close()
+        except Exception:
+            pass
+        self.ser = None
+        self.link_up = False
+
+    # ---------------------------------------------------------------- callbacks
     def _cmd_cb(self, msg: Twist):
         """Topic callback for `/cmd_vel`: caches the latest velocity command and timestamp."""
         self.last_cmd = msg
@@ -115,82 +245,128 @@ class ArduinoBridgeNode(Node):
         response.message = f'Encoder calibration flag set to {request.data}.'
         return response
 
-    def _compute_differential(self) -> tuple[float, float]:
+    def _compute_differential(self, now) -> tuple:
         """
-        Converts body-frame `(linear.x, angular.z)` into normalized `(left, right)`
-        motor commands in `[-1.0, 1.0]` using differential-drive kinematics:
+        Convert body-frame `(linear.x, angular.z)` into normalized `(left, right)` in [-1, 1].
 
             v_left  = (vx - wz * (W / 2)) / v_max
             v_right = (vx + wz * (W / 2)) / v_max
-
-        Normalizing to `[-1.0, 1.0]` keeps ROS 2 in standard SI units (m/s, rad/s)
-        while allowing the Arduino firmware to map `-1.0..+1.0` cleanly to
-        Mtronics ESC PWM pulse widths (`1000..2000 us`, with `0.0` = `1500 us` neutral).
         """
-        now = self.get_clock().now()
-
-        # Secondary safety guard: force zero commands if `/cmd_vel` stopped arriving
-        if self.last_cmd_time is None or ((now - self.last_cmd_time).nanoseconds * 1e-9) > self.cmd_timeout:
+        if self.last_cmd_time is None or self._age_sec(now, self.last_cmd_time) > self.cmd_timeout:
             return 0.0, 0.0
 
         vx = self.last_cmd.linear.x
         wz = self.last_cmd.angular.z
-
-        # Positive yaw (turning left) slows the left wheel and speeds up the right wheel
         v_left = (vx - (wz * self.wheel_sep * 0.5)) / self.max_speed
         v_right = (vx + (wz * self.wheel_sep * 0.5)) / self.max_speed
-
         return clamp(v_left, -1.0, 1.0), clamp(v_right, -1.0, 1.0)
 
+    def _handle_frame(self, frame: str, now) -> None:
+        """Parse one frame from the Arduino. Bad frames are skipped, never fatal."""
+        frame = frame.strip()
+        if frame == 'READY':
+            self.boot_count += 1
+            if self.boot_count == 1:
+                self.get_logger().info('Arduino sketch reports READY (ESCs armed).')
+            else:
+                self.get_logger().warning(
+                    f'Arduino REBOOTED (boot #{self.boot_count}). If this happens while driving, '
+                    'the Mega is browning out: check its 5 V supply and common ground with the ESCs.')
+            self.last_rx_time = now
+            return
+        parts = frame.split(',')
+        if len(parts) < 2:
+            return
+        try:
+            left = int(parts[0])
+            right = int(parts[1])
+            batt = float(parts[2]) if len(parts) >= 3 else None
+        except ValueError:
+            self.get_logger().debug(f'Ignoring malformed telemetry frame: {frame!r}')
+            return
+        self.left_ticks = left
+        self.right_ticks = right
+        self.last_rx_time = now
+        if batt is not None:
+            msg = Float32()
+            msg.data = batt
+            self.batt_pub.publish(msg)
+
     def _io_timer_cb(self):
-        """
-        Periodic timer callback (25 Hz) handling bidirectional USB serial I/O
-        and odometry publishing.
-        """
-        # If disconnected, attempt to reconnect on this cycle instead of crashing
+        """Periodic timer callback (25 Hz): read telemetry, then send a command only if the link is up."""
+        now = self.get_clock().now()
+
         if self.ser is None or not self.ser.is_open:
-            self._connect_serial()
+            # Reconnect (rate-limited) instead of hammering the port every 40 ms
+            if self.last_connect_attempt is None or \
+                    self._age_sec(now, self.last_connect_attempt) >= self.reconnect_period:
+                self._connect_serial()
+        else:
+            self._serial_io(now)
+
+        self._publish_odom(now)
+
+    def _serial_io(self, now):
+        """Read all pending telemetry, update link state and (if up) send one command."""
+        try:
+            # 1. Read everything waiting and extract complete <...> frames
+            waiting = self.ser.in_waiting
+            if waiting:
+                self.rx_buf.extend(self.ser.read(waiting))
+                for frame in extract_frames(self.rx_buf):
+                    self._handle_frame(frame, now)
+        except (serial.SerialException, OSError) as exc:
+            # Real I/O failure (cable unplugged etc.). Malformed data never gets here.
+            self.get_logger().error(f'Serial read error on {self.port}: {exc} - reconnecting')
+            self._close_serial()
             return
 
-        # 1. Compute differential wheel targets and format framed ASCII packet
-        #     Framing with `<` and `>` lets the Arduino detect packet boundaries reliably
-        left_cmd, right_cmd = self._compute_differential()
-        packet = f'<{left_cmd:.3f},{right_cmd:.3f}>\n'
+        # 2. Is the sketch alive?
+        alive = self.last_rx_time is not None and \
+            self._age_sec(now, self.last_rx_time) <= self.link_timeout
+        if alive and not self.link_up:
+            self.get_logger().info('Arduino link UP - streaming motor commands.')
+        elif not alive and self.link_up:
+            self.get_logger().warning(
+                'Arduino telemetry lost - pausing TX so the board can reboot cleanly '
+                '(possible reset / brown-out).')
+        self.link_up = alive
 
+        if not alive:
+            # Silence is measured from the last frame (or from opening the port if
+            # nothing has arrived yet). A normal boot takes ~3-4 s, so only warn
+            # after 6 s, then at most every 5 s.
+            silent_since = self.last_rx_time if self.last_rx_time is not None else self.open_time
+            silent_for = self._age_sec(now, silent_since)
+            if silent_for > 6.0 and self._age_sec(now, self.last_wait_warn) > 5.0:
+                self.last_wait_warn = now
+                self.get_logger().warning(
+                    f'No frames from Arduino on {self.port} for {silent_for:.0f} s. Check: correct port, '
+                    'baud 115200, updated firmware flashed, nothing else (Serial Monitor) has the port open.')
+            return
+
+        # 3. Transmit motor command packet (ONLY while the sketch is running)
+        left_cmd, right_cmd = self._compute_differential(now)
         try:
-            # 2. Transmit motor command packet to Arduino Mega
-            self.ser.write(packet.encode('ascii'))
+            self.ser.write(format_command(left_cmd, right_cmd))
+        except serial.SerialTimeoutException:
+            # Device momentarily not accepting data: drop this packet but keep the
+            # port open (closing/reopening would reset the Arduino).
+            self.get_logger().warning('Serial write timed out; dropping one packet.',
+                                      throttle_duration_sec=2.0)
+        except (serial.SerialException, OSError) as exc:
+            self.get_logger().error(f'Serial write error on {self.port}: {exc} - reconnecting')
+            self._close_serial()
 
-            # 3. Drain all complete telemetry lines waiting in the OS serial receive buffer
-            while self.ser.in_waiting > 0:
-                line = self.ser.readline().decode('ascii', errors='ignore').strip()
-                # Expected incoming frame format: <left_ticks,right_ticks,battery_voltage>
-                if line.startswith('<') and line.endswith('>'):
-                    parts = line[1:-1].split(',')
-                    if len(parts) >= 2:
-                        self.left_ticks = int(parts[0])
-                        self.right_ticks = int(parts[1])
-                    if len(parts) >= 3:
-                        batt = Float32()
-                        batt.data = float(parts[2])
-                        self.batt_pub.publish(batt)
-        except (serial.SerialException, ValueError) as exc:
-            # Handles cable disconnect or malformed serial bytes and trigger reconnect
-            self.get_logger().error(f'Serial I/O error on {self.port}: {exc}')
-            try:
-                self.ser.close()
-            except Exception:
-                pass
-            self.ser = None
-
-        # 4. Publish Odometry header frame (`odom` -> `base_link`) for downstream TF/Foxglove consumers
+    def _publish_odom(self, now):
+        """Publish Odometry header frame (`odom` -> `base_link`) for downstream TF/Foxglove consumers."""
         odom = Odometry()
-        odom.header.stamp = self.get_clock().now().to_msg()
+        odom.header.stamp = now.to_msg()
         odom.header.frame_id = 'odom'
         odom.child_frame_id = 'base_link'
 
-        # 5. Convert incoming 1024 CDR ticks into linear velocity and integrated pose
-        # now = self.get_clock().now()
+        # Convert incoming 1024 CDR ticks into linear velocity and integrated pose
+        # (needs `import math` and the parameters commented out in __init__)
         # if self.prev_left_ticks is not None and self.last_odom_time is not None:
         #     dt = (now - self.last_odom_time).nanoseconds * 1e-9
         #     if dt > 1e-4:
@@ -198,35 +374,50 @@ class ArduinoBridgeNode(Node):
         #         d_right = (2.0 * math.pi * self.wheel_r) * ((self.right_ticks - self.prev_right_ticks) / self.cpr)
         #         d_center = 0.5 * (d_left + d_right)
         #         d_theta = (d_right - d_left) / self.wheel_sep
-
+        #
         #         self.x += d_center * math.cos(self.theta + 0.5 * d_theta)
         #         self.y += d_center * math.sin(self.theta + 0.5 * d_theta)
         #         self.theta += d_theta
-
+        #
         #         odom.pose.pose.position.x = self.x
         #         odom.pose.pose.position.y = self.y
         #         odom.pose.pose.orientation.z = math.sin(self.theta * 0.5)
         #         odom.pose.pose.orientation.w = math.cos(self.theta * 0.5)
         #         odom.twist.twist.linear.x = d_center / dt
         #         odom.twist.twist.angular.z = d_theta / dt
-
+        #
         # self.prev_left_ticks = self.left_ticks
         # self.prev_right_ticks = self.right_ticks
         # self.last_odom_time = now
 
-        # 6. Pulish data to Foxglove Studio & ROS CLI
         self.odom_pub.publish(odom)
+
+    def shutdown_serial(self):
+        """Send a best-effort neutral command (only if the sketch is running), then close the port."""
+        if self.ser is not None and self.ser.is_open and self.link_up:
+            try:
+                self.ser.write(format_command(0.0, 0.0))
+                self.ser.flush()
+            except Exception:
+                pass
+        self._close_serial()
+
 
 def main(args=None):
     rclpy.init(args=args)
-    node = ArduinoBridgeNode()
+    node = None
     try:
+        node = ArduinoBridgeNode()
         rclpy.spin(node)
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
-        if node.ser and node.ser.is_open:
-            node.ser.write(b'<0.000,0.000>\n')
-            node.ser.close()
-        node.destroy_node()
-        rclpy.shutdown()
+        if node is not None:
+            node.shutdown_serial()
+            node.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()
+
+
+if __name__ == '__main__':
+    main()
