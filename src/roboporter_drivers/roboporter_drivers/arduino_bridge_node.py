@@ -34,9 +34,11 @@ Compatibility notes (ROS 2 Lyrical / Python 3.14):
 
 import glob
 import os
+from typing import Optional, Tuple
 
 import rclpy
 import serial
+from builtin_interfaces.msg import Time
 from geometry_msgs.msg import Twist
 from nav_msgs.msg import Odometry
 from rcl_interfaces.msg import ParameterDescriptor
@@ -53,7 +55,7 @@ def clamp(val: float, low: float, high: float) -> float:
     return max(low, min(high, val))
 
 
-def extract_frames(buf: bytearray) -> list:
+def extract_frames(buf: bytearray) -> list[str]:
     """
     Pull every complete `<...>` frame out of `buf` (modified in place).
 
@@ -81,8 +83,23 @@ def extract_frames(buf: bytearray) -> list:
 
 
 def format_command(left: float, right: float) -> bytes:
-    """Build the `<L,R>\\n` packet the firmware's readSerialStream() expects."""
-    return f'<{left:.3f},{right:.3f}>\n'.encode('ascii')
+    """
+    Build the `<L,R,CK>\\n` packet the firmware's readSerialStream() expects.
+
+    `CK` is the additive checksum (sum of all body bytes, mod 256) that the
+    firmware validates before acting on a packet; corrupted packets are
+    discarded and answered with `<CK_ERR>`.
+    """
+    body = f'{left:.3f},{right:.3f}'
+    ck = sum(body.encode('ascii')) & 0xFF
+    return f'<{body},{ck}>\n'.encode('ascii')
+
+
+def format_cal_command(action: str) -> bytes:
+    """Build a `<CAL,1,CK>` / `<CAL,0,CK>` calibration packet with checksum."""
+    body = f'CAL,{action}'
+    ck = sum(body.encode('ascii')) & 0xFF
+    return f'<{body},{ck}>\n'.encode('ascii')
 
 
 class ArduinoBridgeNode(Node):
@@ -142,6 +159,10 @@ class ArduinoBridgeNode(Node):
         self.boot_count = 0             # number of <READY> banners seen (Arduino boots)
         self.left_ticks = 0
         self.right_ticks = 0
+        self.calibrating = False        # True while the sketch is running its calibration spin
+        self.calibrate_start = None     # when the last <CAL_START> arrived
+        self.calib_counts = None        # ticks-per-rev computed from the last <CAL_DONE>
+        self._pending_cal = None        # 'CAL,1'/'CAL,0' queued for the next TX cycle
 
         # 3. Subscribers, Publishers & Services
         self.create_subscription(Twist, '/cmd_vel', self._cmd_cb, 10)
@@ -167,7 +188,7 @@ class ArduinoBridgeNode(Node):
         # self.theta = 0.0
 
     # ------------------------------------------------------------------ helpers
-    def _age_sec(self, now, stamp) -> float:
+    def _age_sec(self, now: Time, stamp: Time) -> float:
         """Seconds elapsed between ROS Time `stamp` and `now`."""
         return (now - stamp).nanoseconds * 1e-9
 
@@ -185,7 +206,7 @@ class ArduinoBridgeNode(Node):
             return candidates[0]
         return self.port_param
 
-    def _connect_serial(self):
+    def _connect_serial(self) -> None:
         """
         Open the USB serial port to the Arduino Mega.
 
@@ -215,7 +236,7 @@ class ArduinoBridgeNode(Node):
                 f'{self.reconnect_period:.1f} s...',
                 throttle_duration_sec=5.0)
 
-    def _close_serial(self):
+    def _close_serial(self) -> None:
         """Close the port (if open) and mark the link as down."""
         try:
             if self.ser is not None:
@@ -231,7 +252,7 @@ class ArduinoBridgeNode(Node):
         self.last_cmd = msg
         self.last_cmd_time = self.get_clock().now()
 
-    def _reset_odom_cb(self, _request, response):
+    def _reset_odom_cb(self, _request: Trigger.Request, response: Trigger.Response) -> Trigger.Response:
         """Service callback for `/reset_odometry`: zeroes stored encoder tick counters."""
         self.left_ticks = 0
         self.right_ticks = 0
@@ -239,13 +260,52 @@ class ArduinoBridgeNode(Node):
         response.message = 'Odometry tick counters reset to 0.'
         return response
 
-    def _calibrate_cb(self, request, response):
-        """Service callback for `/calibrate_encoders`: toggles encoder calibration state."""
-        response.success = True
-        response.message = f'Encoder calibration flag set to {request.data}.'
+    def _calibrate_cb(self, request: SetBool.Request, response: SetBool.Response) -> SetBool.Response:
+        """
+        Service callback for `/calibrate_encoders` (std_srvs/SetBool).
+
+        `data=True` asks the sketch to spin both wheels slowly for a fixed window
+         and report the tick counts it accumulated (counts-per-rev calibration).
+        `data=False` aborts an in-progress calibration early.
+
+        The actual work happens on the firmware side; this callback only queues
+         the `<CAL,1>` / `<CAL,0>` packet for the next TX cycle (the node must
+         not write to the port before the sketch reports READY).
+        """
+        if self.ser is None or not self.ser.is_open or not self.link_up:
+            response.success = False
+            response.message = 'Arduino link is down; cannot start calibration. ' \
+                               'Wait until the sketch reports READY, then retry.'
+            return response
+
+        if request.data:
+            self.calibrating = True
+            self.calibrate_start = self.get_clock().now()
+            self.calib_counts = None
+            self._pending_cal = 'CAL,1'
+            response.success = True
+            response.message = 'Calibration requested; the sketch will spin both wheels ' \
+                               'slowly for ~3 s and report tick counts.'
+        else:
+            self.calibrating = False
+            self._pending_cal = 'CAL,0'
+            response.success = True
+            response.message = 'Calibration abort requested.'
         return response
 
-    def _compute_differential(self, now) -> tuple:
+    def _calib_watchdog(self, now: Time) -> None:
+        """
+        Safety net for the calibration flow: if the sketch never reports
+         <CAL_START>/<CAL_DONE> (e.g. it rebooted mid-calibration), clear the
+         node-side state so a later service call is not blocked.
+        """
+        if self.calibrating and self.calibrate_start is not None and \
+                self._age_sec(now, self.calibrate_start) > 15.0:
+            self.calibrating = False
+            self.get_logger().warning(
+                'Calibration timed out with no <CAL_DONE> from the sketch; state cleared.')
+
+    def _compute_differential(self, now: Time) -> Tuple[float, float]:
         """
         Convert body-frame `(linear.x, angular.z)` into normalized `(left, right)` in [-1, 1].
 
@@ -261,7 +321,7 @@ class ArduinoBridgeNode(Node):
         v_right = (vx + (wz * self.wheel_sep * 0.5)) / self.max_speed
         return clamp(v_left, -1.0, 1.0), clamp(v_right, -1.0, 1.0)
 
-    def _handle_frame(self, frame: str, now) -> None:
+    def _handle_frame(self, frame: str, now: Time) -> None:
         """Parse one frame from the Arduino. Bad frames are skipped, never fatal."""
         frame = frame.strip()
         if frame == 'READY':
@@ -272,6 +332,40 @@ class ArduinoBridgeNode(Node):
                 self.get_logger().warning(
                     f'Arduino REBOOTED (boot #{self.boot_count}). If this happens while driving, '
                     'the Mega is browning out: check its 5 V supply and common ground with the ESCs.')
+            self.last_rx_time = now
+            return
+        if frame == 'CAL_START':
+            self.calibrating = True
+            self.calibrate_start = now
+            self.get_logger().info('Encoder calibration started (sketch spinning wheels slowly).')
+            self.last_rx_time = now
+            return
+        if frame.startswith('CAL_DONE'):
+            self.calibrating = False
+            parts = frame.split(',')
+            if len(parts) >= 3:
+                try:
+                    l_ticks = int(parts[1])
+                    r_ticks = int(parts[2])
+                    self.calib_counts = (l_ticks, r_ticks)
+                    self.get_logger().info(
+                        f'Encoder calibration done: left={l_ticks} ticks, right={r_ticks} ticks '
+                        f'over the spin window. Use these to compute counts_per_rev.')
+                except ValueError:
+                    self.get_logger().warning(f'Malformed CAL_DONE frame: {frame!r}')
+            else:
+                self.get_logger().warning(f'Malformed CAL_DONE frame: {frame!r}')
+            self.last_rx_time = now
+            return
+        if frame == 'CAL_ABORT':
+            self.calibrating = False
+            self.get_logger().info('Encoder calibration aborted by sketch.')
+            self.last_rx_time = now
+            return
+        if frame == 'CK_ERR':
+            self.get_logger().warning(
+                'Arduino rejected a packet (checksum mismatch) - possible EMI '
+                'or power glitch on the serial line.', throttle_duration_sec=2.0)
             self.last_rx_time = now
             return
         parts = frame.split(',')
@@ -292,7 +386,7 @@ class ArduinoBridgeNode(Node):
             msg.data = batt
             self.batt_pub.publish(msg)
 
-    def _io_timer_cb(self):
+    def _io_timer_cb(self) -> None:
         """Periodic timer callback (25 Hz): read telemetry, then send a command only if the link is up."""
         now = self.get_clock().now()
 
@@ -304,9 +398,10 @@ class ArduinoBridgeNode(Node):
         else:
             self._serial_io(now)
 
+        self._calib_watchdog(now)
         self._publish_odom(now)
 
-    def _serial_io(self, now):
+    def _serial_io(self, now: Time) -> None:
         """Read all pending telemetry, update link state and (if up) send one command."""
         try:
             # 1. Read everything waiting and extract complete <...> frames
@@ -346,9 +441,17 @@ class ArduinoBridgeNode(Node):
             return
 
         # 3. Transmit motor command packet (ONLY while the sketch is running)
-        left_cmd, right_cmd = self._compute_differential(now)
+        #    A queued calibration request (<CAL,1>/<CAL,0>) takes priority over
+        #    the drive command for one cycle; the sketch ignores drive packets
+        #    while calibrating anyway.
+        if self._pending_cal is not None:
+            packet = format_cal_command(self._pending_cal[-1])
+            self._pending_cal = None
+        else:
+            left_cmd, right_cmd = self._compute_differential(now)
+            packet = format_command(left_cmd, right_cmd)
         try:
-            self.ser.write(format_command(left_cmd, right_cmd))
+            self.ser.write(packet)
         except serial.SerialTimeoutException:
             # Device momentarily not accepting data: drop this packet but keep the
             # port open (closing/reopening would reset the Arduino).
@@ -358,7 +461,7 @@ class ArduinoBridgeNode(Node):
             self.get_logger().error(f'Serial write error on {self.port}: {exc} - reconnecting')
             self._close_serial()
 
-    def _publish_odom(self, now):
+    def _publish_odom(self, now: Time) -> None:
         """Publish Odometry header frame (`odom` -> `base_link`) for downstream TF/Foxglove consumers."""
         odom = Odometry()
         odom.header.stamp = now.to_msg()
@@ -392,7 +495,7 @@ class ArduinoBridgeNode(Node):
 
         self.odom_pub.publish(odom)
 
-    def shutdown_serial(self):
+    def shutdown_serial(self) -> None:
         """Send a best-effort neutral command (only if the sketch is running), then close the port."""
         if self.ser is not None and self.ser.is_open and self.link_up:
             try:
