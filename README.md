@@ -53,7 +53,7 @@ Communication within the Roboporter framework is divided across continuous high-
 | **Operator PC (Remote Station)**       | `joy_node`                          | Hardware USB / 2.4GHz RF Gamepad                   | Topic (Publisher)                | `/joy`                                                              | `sensor_msgs/msg/Joy`                           |
 |                                        | `teleop_twist_joy_node`             | `/joy`                                             | Topic (Subscriber / Publisher)   | `/teleop_cmd_vel`                                                   | `geometry_msgs/msg/Twist`                       |
 |                                        | `Foxglove Studio` _(Diagnostic UI)_ | WebSocket Stream (`ws://<rpi_ip>:8765`)            | Telemetry Client                 | Remote monitoring display & dashboard                               | WebSocket / TCP (Wi-Fi)                         |
-| **RPi 4B: Safety & Arbitration Layer** | `watchdog_node`                     | Comms Heartbeat, `/battery_status`                 | Topic (Subscriber / Publisher)   | `/failsafe_cmd_vel`, `/sys_health`                                  | `std_msgs/msg/Bool`, `geometry_msgs/msg/Twist`  |
+| **RPi 4B: Safety & Arbitration Layer** | `watchdog_node`                     | Comms Heartbeat, `/battery_status`                 | Topic (Subscriber / Publisher)   | `/failsafe_cmd_vel`, `/sys_health`                                  | `geometry_msgs/msg/Twist`, `std_msgs/msg/Bool`  |
 |                                        | `watchdog_node`                     | `/reset_failsafe` _(Request)_                      | Service (Server)                 | Clear active software halt & reset safety state _(Response)_        | `std_srvs/srv/Trigger`                          |
 |                                        | `cmd_vel_mux` _(Multiplexer)_       | `/teleop_cmd_vel`, `/failsafe_cmd_vel`             | Topic (Subscriber / Publisher)   | `/cmd_vel`                                                          | `geometry_msgs/msg/Twist`                       |
 |                                        | `cmd_vel_mux` _(Multiplexer)_       | `/set_operation_mode` _(Request)_                  | Service (Server)                 | Toggle channel (Manual vs Failsafe override) _(Response)_           | `std_srvs/srv/SetBool`                          |
@@ -62,7 +62,7 @@ Communication within the Roboporter framework is divided across continuous high-
 |                                        | `ultrasonic_driver_node`            | GPIO / USB Serial (`/dev/ttyACM0`)                 | Topic (Publisher)                | `/ultrasonic/ranges`                                                | `sensor_msgs/msg/Range`                         |
 | **RPi 4B: Microcontroller Bridge**     | `arduino_bridge_node`               | `/cmd_vel` (from Mux), USB Serial (`/dev/ttyACM1`) | Topic (Subscriber / Publisher)   | `/odom`, `/battery_status`                                          | `nav_msgs/msg/Odometry`, `std_msgs/msg/Float32` |
 |                                        | `arduino_bridge_node`               | `/reset_odometry` _(Request)_                      | Service (Server)                 | Reset stored encoder counts & zero $(x,y,\theta)$ pose _(Response)_ | `std_srvs/srv/Trigger`                          |
-|                                        | `arduino_bridge_node`               | `/calibrate_encoders` _(Request)_                  | Service (Server)                 | Trigger wheel motor encoder calibration _(Response)_                | `std_srvs/srv/SetBool`                          |
+|                                        | `arduino_bridge_node`               | `/calibrate_encoders` _(Request)_                  | Service (Server)                 | Start/abort encoder calibration: sketch spins wheels slowly ~3 s and reports tick counts _(Response)_ | `std_srvs/srv/SetBool`                          |
 | **RPi 4B: Telemetry Gateway Layer**    | `foxglove_bridge`                   | `/scan`, `/odom`, `/tf`, `/sys_health`             | Topic (Subscriber) / WS Server   | Encapsulated WebSocket Stream                                       | `ros-lyrical-foxglove-bridge` (TCP Port 8765)    |
 | **Arduino Mega 2560 R3 Firmware**      | `embedded_control_loop`             | Serial commands (`cmd_vel`), AMT102-V Encoders    | Hardware Control / Serial Bridge | Dual PWM outputs to Mtronics ESCs                                   | 5V PWM signal / `analogWrite`                   |
 
@@ -119,40 +119,34 @@ Roboporter-V4/
 ├── LICENSE                         # Project license
 ├── README.md                       # Project overview and setup instructions
 ├── src/                            # ROS 2 Colcon Workspace Source Directory
-│   ├── roboporter_bringup/         # [ROS 2 Package - Launch & System Integration]
-│   │   ├── launch/                 # System bringup launch files (teleop, sensors, safety)
-│   │   ├── config/                 # Subsystem parameter files (.yaml)
-│   │   ├── package.xml
-│   │   └── CMakeLists.txt
+│   ├── roboporter_bringup/         # [PENDING - empty placeholder, no package.xml yet]
+│   │   ├── launch/                 # (planned) operator_pc.launch.py, robot_onboard.launch.py
+│   │   └── config/                 # (planned) subsystem parameter files (.yaml)
 │   ├── roboporter_teleop/          # [ROS 2 Package - Python / ament_python]
-│   │   ├── roboporter_teleop/      # 8BitDo gamepad parsing & joystick teleop nodes
+│   │   ├── config/                 # teleop_config.yaml (gamepad axes, scales, deadman)
+│   │   ├── launch/                 # teleop.launch.py (wraps upstream teleop_twist_joy)
 │   │   ├── package.xml
 │   │   └── setup.py
 │   ├── roboporter_safety/          # [ROS 2 Package - Python / ament_python]
-│   │   ├── roboporter_safety/      # Watchdog node, heartbeat monitor & cmd_vel_mux arbitration
+│   │   ├── config/                 # cmd_vel_mux.yaml (watchdog + mux parameters)
+│   │   ├── launch/                 # safety.launch.py (watchdog_node + cmd_vel_mux)
+│   │   ├── roboporter_safety/      # Watchdog node & cmd_vel_mux arbitration
 │   │   ├── package.xml
 │   │   └── setup.py
-│   ├── roboporter_drivers/         # [ROS 2 Package - C++ / Python / ament_cmake]
-│   │   ├── src/                    # High-frequency serial bridge & ultrasonic driver nodes
-│   │   ├── include/                # Driver headers and message abstractions
+│   ├── roboporter_drivers/         # [ROS 2 Package - Python / ament_python]
+│   │   ├── roboporter_drivers/     # arduino_bridge_node.py (USB serial bridge)
 │   │   ├── package.xml
-│   │   └── CMakeLists.txt
-│   ├── roboporter_description/     # [ROS 2 Package - Robot Description]
-│   │   ├── urdf/                   # Roboporter Xacro / URDF kinematic models
-│   │   ├── meshes/                 # Visual and collision STL/DAE geometries
-│   │   ├── package.xml
-│   │   └── CMakeLists.txt
-│   ├── roboporter_gazebo/          # [ROS 2 Package - Simulation Groundwork]
-│   │   ├── worlds/                 # Mappin building 3D simulation worlds
-│   │   ├── launch/                 # Gazebo digital twin spawn scripts
-│   │   ├── package.xml
-│   │   └── CMakeLists.txt
-│   └── roboporter_navigation/      # [ROS 2 Package - Phase 2 Target / C++ ament_cmake]
-│       ├── config/                 # Nav2 planner/controller costmap parameters
-│       ├── maps/                   # Saved 2D occupancy grid maps (Mappin floorplan)
-│       ├── src/                    # Custom BehaviorTree.CPP leaf nodes & plugins
-│       ├── package.xml
-│       └── CMakeLists.txt
+│   │   └── setup.py
+│   ├── roboporter_description/     # [PENDING - empty placeholder, no URDF yet]
+│   │   ├── urdf/                   # (planned) Roboporter Xacro / URDF kinematic models
+│   │   └── meshes/                 # (planned) visual and collision STL/DAE geometries
+│   ├── roboporter_gazebo/          # [PENDING - empty placeholder, no simulation yet]
+│   │   ├── worlds/                 # (planned) Mappin building 3D simulation worlds
+│   │   └── launch/                 # (planned) Gazebo digital twin spawn scripts
+│   └── roboporter_navigation/      # [PENDING - empty placeholder, Phase 2 target]
+│       ├── config/                 # (planned) Nav2 planner/controller costmap parameters
+│       ├── maps/                   # (planned) saved 2D occupancy grid maps
+│       └── src/                    # (planned) custom BehaviorTree.CPP leaf nodes & plugins
 └── tools/                         # Cross-platform developer & host utilities (non-Colcon)
     └── wsl_gamepad_bridge/         # Windows 11 + WSL2 XInput-to-ROS 2 /joy bridge
         ├── win_joy_sender.py       # Runs on Windows PowerShell (polls XInput -> UDP :5005)
@@ -171,8 +165,8 @@ A physical emergency stop button wired into the 12V supply path hard-cuts power 
 ### 2. Software Watchdog (`watchdog_node`)
 The `watchdog_node` runs as a high-priority supervisor process on the Raspberry Pi:
 - **Loss of Communication:** Monitors the arrival frequency of incoming teleoperation heartbeats (`/teleop_cmd_vel`). If latency exceeds **250 ms** or connection drops entirely, the watchdog overrides movement by continuously publishing zero-velocity vectors to `/failsafe_cmd_vel`.
-- **Sensor Failure:** Monitors operational heartbeat streams from `rplidar_node` and `ultrasonic_driver_node`.
-- **Low Battery Warning:** Monitors `/battery_status`. If system voltage drops below threshold, software halts motion and flags an error to `/sys_health`.
+- **Sensor Failure:** *(Planned — not yet implemented)* Will monitor operational heartbeat streams from `rplidar_node` and `ultrasonic_driver_node` once those drivers land.
+- **Low Battery Warning:** Monitors `/battery_status`. If system voltage drops below threshold, software halts motion and flags an error to `/sys_health`. *(Currently disabled — `enable_battery_check: false` until the voltage divider is wired; firmware telemetry reports `0.00` V.)*
 - **Manual Failsafe Reset:** Active failsafe states can be cleared by calling the `/reset_failsafe` service (`std_srvs/srv/Trigger`).
 
 ---
@@ -331,7 +325,45 @@ echo "source ~/roboporter_ws/install/setup.bash" >> ~/.bashrc
 
 ```
 
-### 2. Launch Bringup Launch Files (Standard Operation) (Not implemented - needs checking)
+### 2. Configure Fast DDS Discovery Server (Recommended — Fixes Slow DDS Discovery)
+
+> **Why this is needed:** By default, ROS 2 (Fast DDS) discovers peers on the network via **multicast** (port 7400). Multicast over Wi-Fi — especially through a phone hotspot and WSL2 mirrored networking — is frequently dropped or severely delayed, which can cause the Raspberry Pi to take **several minutes** to register teleop inputs from the Operator PC. Running a **Fast DDS Discovery Server** converts all discovery traffic to **unicast TCP** against a single known endpoint, reducing discovery time from minutes to under a second.
+
+1. **Install the discovery server package on the Raspberry Pi 4B:**
+
+   ```bash
+   sudo apt install -y ros-lyrical-ros-dds-network-transport
+   ```
+
+2. **Start the discovery server on the Raspberry Pi 4B** (run this before any ROS 2 nodes, e.g. in a dedicated SSH terminal or as a background service):
+
+   ```bash
+   export ROS_DOMAIN_ID=1
+   ros2 run ros_dds_network_transport discovery_server -p 11811
+   ```
+
+   > To run it automatically at boot, create a systemd service (e.g. `/etc/systemd/system/dds-discovery.service`) that executes the command above as the `roboporter` user.
+
+3. **Point both machines at the discovery server** by exporting `ROS_DISCOVERY_SERVER` before launching any ROS 2 nodes. Add to `~/.bashrc` on **both** the Operator PC (WSL2) and the Raspberry Pi 4B:
+
+   ```bash
+   export ROS_DISCOVERY_SERVER=10.218.149.183:11811
+   ```
+
+   *(Update the IP if the hotspot DHCP address changes; `roboporter-rpi4.local` may also work if mDNS resolves correctly.)*
+
+4. **Verify discovery is working:** with the teleop pipeline running on the PC, confirm the RPi receives commands immediately (no multi-minute delay):
+
+   ```bash
+   # On the Raspberry Pi 4B
+   ros2 topic hz /teleop_cmd_vel
+   ```
+
+   The `watchdog_node` should log `Watchdog state -> CLEARED (teleop active)` within ~1 second of holding `LB` on the gamepad.
+
+> **Note:** All ROS 2 nodes on both machines must use the same `ROS_DOMAIN_ID=1` and the same discovery server address. If the discovery server is unreachable, nodes fall back to default multicast discovery and the slow-deployment behaviour returns.
+
+### 3. Launch Bringup Launch Files (Standard Operation) (Not implemented - needs checking)
 Plug in the 8BitDo gamepad and launch the teleop pipeline:
 * **Operator PC:**
 
@@ -347,7 +379,7 @@ Plug in the 8BitDo gamepad and launch the teleop pipeline:
   
   ```
 
-### 3.Modular Multi-Terminal Execution (Development & Debugging)
+### 4. Modular Multi-Terminal Execution (Development & Debugging)
 
 1. **Operator PC — Gamepad Input & Teleop Pipeline (`ROS_DOMAIN_ID=1`):**
 
@@ -386,15 +418,15 @@ Plug in the 8BitDo gamepad and launch the teleop pipeline:
      
      ```
 
-   * **RPi SSH Terminal 2 (`arduino_bridge_node` with AMT102-V & `130 mm` Wheel Kinematics):**
+   * **RPi SSH Terminal 2 (`arduino_bridge_node`):**
+
+     > **Note:** Odometry integration is currently disabled (encoder ISRs are commented out in the firmware), so `/odom` publishes an all-zero placeholder. The `counts_per_rev` and `wheel_radius_m` parameters are not yet active.
 
      ```
      export ROS_DOMAIN_ID=1
      source ~/roboporter_ws/install/setup.bash
      ros2 run roboporter_drivers arduino_bridge_node --ros-args \
        -p serial_port:=/dev/ttyACM1 \
-       -p counts_per_rev:=1024.0 \
-       -p wheel_radius_m:=0.130 \
        -p wheel_separation_m:=0.45
      
      ```
@@ -409,28 +441,17 @@ Plug in the 8BitDo gamepad and launch the teleop pipeline:
 
    *(Confirm `LED_BUILTIN` (`D13`) on the Arduino Mega is solid **ON** before releasing the 12V Hardware E-Stop. Hold `LB` (`buttons[4]`) on the 8BitDo gamepad to enable driving; hold `RB` (`buttons[5]`) for turbo scaling).*
 
-### 4. Open Diagnostic Interface & Closed-Loop PID Tuning (Foxglove Studio) (Not implemented - needs testing)
+### 5. Open Diagnostic Interface (Foxglove Studio)
 1. Launch **Foxglove Studio** on the Operator PC (Desktop App or `https://app.foxglove.dev`).
 
 2. Select **Open Connection** $\rightarrow$ **Foxglove WebSocket** and enter `ws://10.218.149.183:8765` *(specific phone hotspot IP for `roboporter-rpi4`; update if hotspot DHCP changes)*.
 
 3. Import the dashboard layout from `config/foxglove_dashboard.json` (plotting `/cmd_vel.linear.x` vs. `/odom.twist.twist.linear.x` alongside `/sys_health` and `/battery_status`).
 
-4. **Closed-Loop Discrete Velocity PID Controls (Optional / Stretch Mode):**
-   The Arduino firmware boots in open-loop PWM mode by default for safety. To enable closed-loop velocity PID (`25 Hz` loop) and tune gains $(K_p, K_i, K_d)$ live while injecting a step command:
+   > **Note:** Some dashboard panels (`/scan`, `/ultrasonic/ranges.range`, and the 3D view following `laser_frame`) reference sensor topics and TF frames that are not published yet — those panels will stay empty until the LiDAR/ultrasonic drivers and URDF land.
 
-   ```
-   # Enable closed-loop PID and set initial gains (pause arduino_bridge_node briefly during direct serial write)
-   python3 -c "
-   import serial, time
-   s = serial.Serial('/dev/ttyACM1', 115200)
-   time.sleep(3.0)
-   s.write(b'<PID,1>\n')
-   s.write(b'<GAIN,0.60,0.00,0.00>\n')
-   s.close()
-   "
-   
-   ```
+4. **Closed-Loop Discrete Velocity PID Controls (NOT IMPLEMENTED):**
+   > ⚠️ The `<PID,1>` and `<GAIN,Kp,Ki,Kd>` serial commands documented here are **not implemented** in the current firmware, which runs open-loop PWM only (encoder ISRs are commented out). This section is retained as a design note for future closed-loop work.
 
    Inject a clean `0.25 m/s` step input onto `/teleop_cmd_vel` to record step-response curves in Foxglove Studio (`Ctrl+C` tests the `<250 ms` watchdog cutoff):
 
@@ -441,19 +462,13 @@ Plug in the 8BitDo gamepad and launch the teleop pipeline:
    
    ```
 
-   *(Send `<PID,0>\n` over `/dev/ttyACM1` to revert immediately to open-loop PWM control).*
-
 ---
 
 ## Gazebo Digital Twin & Phase 2 Groundwork
 
-To prepare for Phase 2 (full point-to-point autonomy using `Nav2`, `BehaviorTree.CPP`, and `SLAM Toolbox`), a simulation digital twin of both the Roboporter chassis and the Mappin Building floor plan is included in `roboporter_description` and `roboporter_gazebo`.
+> **Status: PENDING.** The `roboporter_description` and `roboporter_gazebo` packages are currently empty placeholders (directory scaffolding only). The URDF model, Gazebo worlds, and `gazebo_sim.launch.py` are planned work that depends on finalizing the RPLiDAR A1M8 + HC-SR04 sensor mounting (see `docs/Phase 1: Remote Control Setup.md`, task 3.2b).
 
-To launch the virtual robot in the Gazebo simulation environment:
-```bash
-ros2 launch roboporter_gazebo gazebo_sim.launch.py
-```
-This launches the URDF differential-drive model, simulates ray-casted 2D RPLiDAR output, and exposes identical ROS 2 topic/service interfaces as the physical hardware, enabling safe software testing without operational risk or chassis wear.
+Once implemented, the digital twin will prepare for Phase 2 (full point-to-point autonomy using `Nav2`, `BehaviorTree.CPP`, and `SLAM Toolbox`) by simulating the Roboporter chassis and the Mappin Building floor plan, exposing identical ROS 2 topic/service interfaces as the physical hardware for safe software testing without operational risk or chassis wear.
 
 ---
 
