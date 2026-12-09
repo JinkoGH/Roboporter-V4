@@ -112,23 +112,23 @@ class CmdVelMux(Node):
         now = self.get_clock().now()
 
         # Force zero twist when any of the conditions are triggered
-        if not self.manual_enabled:                                         # Operator lockout engaged via /set_operation_mode
+        if not self.manual_enabled:             # Operator lockout engaged via /set_operation_mode
             selected = 'lockout'
             out_twist = Twist()
-        elif self._is_fresh('failsafe', now):                               # Priority 1: Watchdog failsafe active
+        elif self._is_fresh('failsafe', now):   # Priority 1: Watchdog failsafe active
             selected = 'failsafe'
             out_twist = Twist()
-        elif self._is_fresh('teleop', now):                                 # Priority 2: Fresh manual gamepad velocity command
+        elif self._is_fresh('teleop', now):     # Priority 2: Fresh manual gamepad velocity command
             selected = 'teleop'
             out_twist = self.channels['teleop']['msg']
-        elif self._is_fresh('nav', now):                                    # Priority 3: Fresh autonomous navigation command (reserved for Phase 2 Nav2)
+        elif self._is_fresh('nav', now):        # Priority 3: Fresh autonomous navigation command (reserved for Phase 2 Nav2)
             selected = 'nav'
             out_twist = self.channels['nav']['msg']
-        else:                                                               # Fallback: All channels stale/silent -> publish safe zero Twist
+        else:                                   # Fallback: All channels stale/silent -> publish safe zero Twist
             selected = 'idle_zero'
             out_twist = Twist()
 
-        if selected != self.active_channel:                                 # Log only on state transitions so the console is not flooded
+        if selected != self.active_channel:     # Log only on state transitions so the console is not flooded
             self.active_channel = selected
             self.get_logger().info(f'Mux active source -> {self.active_channel}')
 
