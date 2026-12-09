@@ -77,14 +77,14 @@ This document outlines the tasks required to initialise, structure, and configur
   - **Verification gate:** confirm `config/foxglove_dashboard.json` is committed to the repo and imports cleanly in Foxglove Studio *before* starting 4.2c/4.2d tuning.
 - [X] **3.2a Microcontroller Serial Bridge** — `[Priority: Critical]` | **Owner:** Ivan
   - Open-loop `<L,R>` transmission + telemetry parsing ✅ done.
-  - Kinematics (`counts_per_rev=1024.0`, `wheel_radius_m=0.130`) activates with 4.2b; protocol hardening tracked under 5.6.
+  - Kinematics (`counts_per_rev=8192.0`, `wheel_radius_m=0.130`) activates with 4.2b; protocol hardening tracked under 5.6.
 - [ ] **3.2b Sensor Drivers & Simulation Packages** — `[Priority: Low — Late Phase 1 / Phase 2 prep]` | **Owner:** Yuqi
 
 ### 4. System Architecture & Hardware Documentation
 
 - [X] **4.1 Software Architecture & Computation Diagrams** — `[Priority: Completed]` | **Owner:** Ivan
 - [ ] **4.2 Hardware Pinout & ROS Interface Mapping (`docs/hardware_mapping.md`)** — `[Priority: High]` *(raised from Medium — floor trials 5.7 depend on it)* | **Owner:** Nurul & Cenk *(inputs)* / Ivan *(commit)*
-  - Consolidate: Arduino PWM (`D9`/`D10`) & ISR pins (`D2,3,18,19`), AMT102-V 5-pin wiring & DIP setting (`0 0 1 1`), battery voltage divider pins, Pi cooling-fan GPIO pins, udev paths (`/dev/ttyACM1`), and ROS 2 topic/service tables.
+  - Consolidate: Arduino PWM (`D9`/`D10`) & ISR pins (`D2,3,18,19`), AMT102-V 5-pin wiring & DIP setting (`0 0 0 0`), battery voltage divider pins, Pi cooling-fan GPIO pins, udev paths (`/dev/ttyACM1`), and ROS 2 topic/service tables.
 
 ### 5. Floor Readiness & Remote Operation *(new category — required for the re-evaluated goal)*
 

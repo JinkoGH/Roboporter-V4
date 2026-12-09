@@ -294,7 +294,7 @@ The `watchdog_node` runs as a high-priority supervisor process on the Raspberry 
    ```
 
 4. **Compile & Flash Arduino Mega 2560 R3 Firmware (`arduino-cli`):**
-   Ensure the ESC red `+5V` BEC wire is isolated/unconnected and AMT102-V encoder DIP switches are set to `0 0 1 1` (`256 PPR` / `1024 CPR`), then compile and upload `firmware/arduino_mega_control/`:
+   Ensure the ESC red `+5V` BEC wire is isolated/unconnected. The AMT102-V encoders are mounted at their **factory DIP preset (2048 PPR)** — do not reconfigure the DIP switches; 4× quadrature decoding yields **8192 CPR**, which is the `counts_per_rev` default in `arduino_bridge_node`. Then compile and upload `firmware/arduino_mega_control/`:
 
    ```bash
    curl -fsSL https://raw.githubusercontent.com/arduino/arduino-cli/master/install.sh | sh

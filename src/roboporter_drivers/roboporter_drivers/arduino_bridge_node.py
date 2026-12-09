@@ -13,6 +13,17 @@ Acts as the translation layer between high-level ROS 2 velocity commands and the
 Matching firmware: firmware/arduino_mega_control/arduino_mega_control.ino
  (prints `<READY>` after ESC arming, then `<L,R,V>` telemetry every 40 ms).
 
+Encoder resolution: the AMT102-V encoders are mounted at their factory DIP
+preset of 2048 PPR; 4x quadrature decoding yields 8192 counts per revolution
+(`counts_per_rev` default below).
+
+Bench mode (hardware bring-up only): the firmware also accepts `<BENCH,1>`,
+`<BENCH,0>`, `<BENCH,P>` and `<BENCH,P,L|R>` packets (same checksum framing)
+for manual pulse-width control. This node does not send them; use a serial
+terminal or a small script on the bench. Firmware replies `<BENCH_ON>`,
+`<BENCH_OFF>`, `<BENCH_SET,L,R>`, `<BENCH_REJECT>`, `<BENCH_ERR>` or
+`<BENCH_TIMEOUT>`.
+
 IMPORTANT - "talk only while the Arduino is talking" handshake
 --------------------------------------------------------------
 Opening the USB serial port toggles DTR, which RESETS the Arduino Mega. After a
@@ -33,6 +44,7 @@ Compatibility notes (ROS 2 Lyrical / Python 3.14):
 """
 
 import glob
+import math
 import os
 from typing import Optional, Tuple
 
@@ -175,17 +187,22 @@ class ArduinoBridgeNode(Node):
         self._connect_serial()
         self.create_timer(1.0 / self.tx_rate, self._io_timer_cb)
 
-        # 5. Convert incoming 1024 CDR ticks into linear velocity and integrated pose
-        # self.declare_parameter('counts_per_rev', 1024.0)   # 256 PPR * 4x quadrature
-        # self.declare_parameter('wheel_radius_m', 130)
-        # self.cpr = self.get_parameter('counts_per_rev').value
-        # self.wheel_r = self.get_parameter('wheel_radius_m').value
-        # self.prev_left_ticks = None
-        # self.prev_right_ticks = None
-        # self.last_odom_time = None
-        # self.x = 0.0
-        # self.y = 0.0
-        # self.theta = 0.0
+        # 5. Encoder resolution & wheel geometry for odometry kinematics.
+        # AMT102-V factory preset: 2048 PPR * 4x quadrature = 8192 CPR.
+        self.declare_parameter('counts_per_rev', 8192.0)
+        self.declare_parameter('wheel_radius_m', 0.130)
+        self.cpr = float(self.get_parameter('counts_per_rev').value)
+        self.wheel_r = float(self.get_parameter('wheel_radius_m').value)
+        if self.cpr <= 0.0:
+            raise ValueError('counts_per_rev must be > 0')
+        if self.wheel_r <= 0.0:
+            raise ValueError('wheel_radius_m must be > 0')
+        self.prev_left_ticks = None
+        self.prev_right_ticks = None
+        self.last_odom_time = None
+        self.x = 0.0
+        self.y = 0.0
+        self.theta = 0.0
 
     # ------------------------------------------------------------------ helpers
     def _age_sec(self, now: Time, stamp: Time) -> float:
@@ -368,6 +385,12 @@ class ArduinoBridgeNode(Node):
                 'or power glitch on the serial line.', throttle_duration_sec=2.0)
             self.last_rx_time = now
             return
+        if frame.startswith('BENCH'):
+            # Bench-mode status frames (only produced by manual bench packets,
+            # never by this node). Log for visibility; no state change needed.
+            self.get_logger().info(f'Bench mode frame from sketch: <{frame}>')
+            self.last_rx_time = now
+            return
         parts = frame.split(',')
         if len(parts) < 2:
             return
@@ -468,30 +491,30 @@ class ArduinoBridgeNode(Node):
         odom.header.frame_id = 'odom'
         odom.child_frame_id = 'base_link'
 
-        # Convert incoming 1024 CDR ticks into linear velocity and integrated pose
-        # (needs `import math` and the parameters commented out in __init__)
-        # if self.prev_left_ticks is not None and self.last_odom_time is not None:
-        #     dt = (now - self.last_odom_time).nanoseconds * 1e-9
-        #     if dt > 1e-4:
-        #         d_left = (2.0 * math.pi * self.wheel_r) * ((self.left_ticks - self.prev_left_ticks) / self.cpr)
-        #         d_right = (2.0 * math.pi * self.wheel_r) * ((self.right_ticks - self.prev_right_ticks) / self.cpr)
-        #         d_center = 0.5 * (d_left + d_right)
-        #         d_theta = (d_right - d_left) / self.wheel_sep
-        #
-        #         self.x += d_center * math.cos(self.theta + 0.5 * d_theta)
-        #         self.y += d_center * math.sin(self.theta + 0.5 * d_theta)
-        #         self.theta += d_theta
-        #
-        #         odom.pose.pose.position.x = self.x
-        #         odom.pose.pose.position.y = self.y
-        #         odom.pose.pose.orientation.z = math.sin(self.theta * 0.5)
-        #         odom.pose.pose.orientation.w = math.cos(self.theta * 0.5)
-        #         odom.twist.twist.linear.x = d_center / dt
-        #         odom.twist.twist.angular.z = d_theta / dt
-        #
-        # self.prev_left_ticks = self.left_ticks
-        # self.prev_right_ticks = self.right_ticks
-        # self.last_odom_time = now
+        # Convert incoming encoder ticks into linear velocity and integrated pose.
+        # counts_per_rev = 8192 (AMT102-V factory 2048 PPR * 4x quadrature).
+        if self.prev_left_ticks is not None and self.last_odom_time is not None:
+            dt = (now - self.last_odom_time).nanoseconds * 1e-9
+            if dt > 1e-4:
+                d_left = (2.0 * math.pi * self.wheel_r) * ((self.left_ticks - self.prev_left_ticks) / self.cpr)
+                d_right = (2.0 * math.pi * self.wheel_r) * ((self.right_ticks - self.prev_right_ticks) / self.cpr)
+                d_center = 0.5 * (d_left + d_right)
+                d_theta = (d_right - d_left) / self.wheel_sep
+
+                self.x += d_center * math.cos(self.theta + 0.5 * d_theta)
+                self.y += d_center * math.sin(self.theta + 0.5 * d_theta)
+                self.theta += d_theta
+
+                odom.pose.pose.position.x = self.x
+                odom.pose.pose.position.y = self.y
+                odom.pose.pose.orientation.z = math.sin(self.theta * 0.5)
+                odom.pose.pose.orientation.w = math.cos(self.theta * 0.5)
+                odom.twist.twist.linear.x = d_center / dt
+                odom.twist.twist.angular.z = d_theta / dt
+
+        self.prev_left_ticks = self.left_ticks
+        self.prev_right_ticks = self.right_ticks
+        self.last_odom_time = now
 
         self.odom_pub.publish(odom)
 

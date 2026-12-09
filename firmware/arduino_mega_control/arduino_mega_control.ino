@@ -19,8 +19,12 @@ constexpr unsigned long FAILSAFE_TIMEOUT_MS = 250;  // <250 ms watchdog requirem
 constexpr unsigned long TELEMETRY_PERIOD_MS = 40;   // 25 Hz telemetry output
 constexpr unsigned long ESC_ARM_DELAY_MS = 2500;    // 2.5 s neutral pulse to arm ESC
 constexpr unsigned long CALIBRATE_DURATION_MS = 3000;  // 3 s slow-spin window for encoder calibration
+constexpr unsigned long BENCH_MAX_DURATION_MS = 60000;  // 60 s hard cap on bench mode
 
-// --- Encoder pins (AMT102-V quadrature, DIP switches 0 0 1 1 = 256 PPR / 1024 CPR) ---
+// --- Encoder pins (AMT102-V quadrature, factory preset 2048 PPR -> 4x = 8192 CPR) ---
+// NOTE: The encoders are mounted at their factory DIP preset (2048 PPR), so the
+// DIP switches no longer define the resolution. 4x quadrature decoding yields
+// 8192 counts per revolution.
 constexpr uint8_t LEFT_ENC_A = 2;
 constexpr uint8_t LEFT_ENC_B = 3;
 constexpr uint8_t RIGHT_ENC_A = 18;
@@ -58,7 +62,19 @@ volatile long rightTicks = 0;
 // bridge can count ticks per wheel revolution and compute counts_per_rev.
 bool calibrating = false;
 unsigned long calibrateStartMs = 0;
-constexpr float CALIBRATE_SPEED = 0.15f;  // slow, safe spin speed during calibration
+// 0.30 (was 0.15): at 8192 CPR the slower speed produced too few ticks in the
+// 3 s window for a statistically meaningful counts-per-rev measurement.
+constexpr float CALIBRATE_SPEED = 0.30f;  // slow, safe spin speed during calibration
+
+// Bench mode state: manual pulse-width control for hardware bring-up and
+// diagnosis, replacing the standalone motor_bench_calibration sketch.
+// Entered only while the failsafe is engaged (never hijacks active driving),
+// auto-exits after BENCH_MAX_DURATION_MS, and is killed by the 250 ms
+// serial-timeout failsafe like any other mode.
+bool benchMode = false;
+unsigned long benchStartMs = 0;
+int benchLeftUs = PWM_NEUTRAL_US;
+int benchRightUs = PWM_NEUTRAL_US;
 
 void updateLeftEncoder() {
   uint8_t curr = (digitalRead(LEFT_ENC_A) << 1) | digitalRead(LEFT_ENC_B);
@@ -116,12 +132,105 @@ void endCalibration() {
   Serial.println(rCopy);
 }
 
+void enterBenchMode() {
+  benchMode = true;
+  benchStartMs = millis();
+  benchLeftUs = PWM_NEUTRAL_US;
+  benchRightUs = PWM_NEUTRAL_US;
+  applyNeutralFailsafe();
+  Serial.println("<BENCH_ON>");
+}
+
+void exitBenchMode() {
+  benchMode = false;
+  applyNeutralFailsafe();
+  Serial.println("<BENCH_OFF>");
+}
+
+// Handle a "BENCH,..." packet. Defined before parsePacket() so no forward
+// declaration is needed.
+//   "BENCH,1"                        -> enter (only while failsafe engaged & not calibrating)
+//   "BENCH,0"                        -> exit
+//   "BENCH,P" / "BENCH,P,L" / "BENCH,P,R" -> set pulse width in microseconds
+void handleBenchPacket(const char* packet, char* firstComma) {
+  char* secondComma = strchr(firstComma + 1, ',');
+
+  if (secondComma == nullptr) {
+    // Two-field form: BENCH,<action>
+    if (firstComma[1] == '1') {
+      if (!benchMode && !calibrating && failsafeEngaged) {
+        enterBenchMode();
+      } else {
+        Serial.println("<BENCH_REJECT>");  // refused: driving, calibrating, or already on
+      }
+    } else if (firstComma[1] == '0') {
+      if (benchMode) {
+        exitBenchMode();
+      } else {
+        Serial.println("<BENCH_OFF>");  // idempotent confirm
+      }
+    } else {
+      Serial.println("<BENCH_ERR>");
+    }
+    return;
+  }
+
+  // Three-field form: BENCH,<pulse>,<wheel?>
+  if (!benchMode) {
+    Serial.println("<BENCH_REJECT>");  // pulse commands only valid inside bench mode
+    return;
+  }
+
+  long pulseUs = strtol(firstComma + 1, nullptr, 10);
+  if (pulseUs < PWM_MIN_US || pulseUs > PWM_MAX_US) {
+    Serial.println("<BENCH_ERR>");
+    return;
+  }
+
+  char wheel = secondComma[1];
+  if (wheel == 'L') {
+    benchLeftUs = static_cast<int>(pulseUs);
+  } else if (wheel == 'R') {
+    benchRightUs = static_cast<int>(pulseUs);
+  } else if (wheel == '\0') {
+    benchLeftUs = static_cast<int>(pulseUs);   // both wheels
+    benchRightUs = static_cast<int>(pulseUs);
+  } else {
+    Serial.println("<BENCH_ERR>");
+    return;
+  }
+
+  Serial.print("<BENCH_SET,");
+  Serial.print(benchLeftUs);
+  Serial.print(',');
+  Serial.println(benchRightUs);
+}
+
 void parsePacket(const char* packet) {
   // Expected formats:
   //   "L_speed,R_speed"  (e.g., "0.500,-0.250")  -> drive command
   //   "CAL,1" / "CAL,0"                          -> start / stop encoder calibration
+  //   "BENCH,1" / "BENCH,0"                      -> enter / exit bench mode
+  //   "BENCH,P" / "BENCH,P,L" / "BENCH,P,R"      -> set pulse width (1000-2000 us)
   char* commaPtr = strchr(packet, ',');
   if (commaPtr == nullptr) {
+    return;
+  }
+
+  if (strncmp(packet, "BENCH", 5) == 0) {
+    // Strip the trailing ",CK" checksum field first (readSerialStream() already
+    // validated it), then dispatch the BENCH command.
+    char* ckComma = strrchr(packet, ',');
+    if (ckComma != nullptr) {
+      *ckComma = '\0';
+    }
+    // Re-locate the first comma after the checksum field was removed.
+    char* benchComma = strchr(packet, ',');
+    if (benchComma == nullptr) {
+      return;
+    }
+    handleBenchPacket(packet, benchComma);
+    lastValidCmdMs = millis();
     return;
   }
 
@@ -258,6 +367,12 @@ void loop() {
     endCalibration();
   }
 
+  // Auto-exit bench mode after the hard cap
+  if (benchMode && (now - benchStartMs) > BENCH_MAX_DURATION_MS) {
+    exitBenchMode();
+    Serial.println("<BENCH_TIMEOUT>");
+  }
+
   // Drive both wheels slowly forward while calibrating so the encoders
   // accumulate a known number of ticks for the counts-per-rev calculation.
   if (calibrating) {
@@ -265,6 +380,13 @@ void loop() {
     int calRightUs = speedToMicroseconds(CALIBRATE_SPEED, RIGHT_DIR);
     leftEsc.writeMicroseconds(calLeftUs);
     rightEsc.writeMicroseconds(calRightUs);
+  } else if (benchMode) {
+    // Bench mode: apply the manually-set pulse widths (already clamped by
+    // handleBenchPacket) with the same polarity mapping as drive commands.
+    leftEsc.writeMicroseconds(PWM_NEUTRAL_US +
+                              static_cast<int>((benchLeftUs - PWM_NEUTRAL_US) * LEFT_DIR));
+    rightEsc.writeMicroseconds(PWM_NEUTRAL_US +
+                               static_cast<int>((benchRightUs - PWM_NEUTRAL_US) * RIGHT_DIR));
   }
 
   // Microcontroller-level <250 ms serial timeout failsafe
@@ -274,6 +396,14 @@ void loop() {
       applyNeutralFailsafe();
       failsafeEngaged = true;
       digitalWrite(LED_BUILTIN, LOW);
+    }
+    // Serial silence always kills bench mode: pulses snap to neutral and
+    // the mode exits, so a disconnected/corrupted link can never leave the
+    // wheels driven by a stale bench pulse.
+    if (benchMode) {
+      benchMode = false;
+      applyNeutralFailsafe();
+      Serial.println("<BENCH_TIMEOUT>");
     }
   }
 
