@@ -1,4 +1,5 @@
 #include <Servo.h>
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -20,6 +21,19 @@ constexpr unsigned long TELEMETRY_PERIOD_MS = 40;   // 25 Hz telemetry output
 constexpr unsigned long ESC_ARM_DELAY_MS = 2500;    // 2.5 s neutral pulse to arm ESC
 constexpr unsigned long CALIBRATE_DURATION_MS = 3000;  // 3 s slow-spin window for encoder calibration
 constexpr unsigned long BENCH_MAX_DURATION_MS = 60000;  // 60 s hard cap on bench mode
+
+// --- Closed-loop velocity PID constants ---
+// AMT102-V factory preset: 2048 PPR * 4x quadrature = 8192 counts per revolution.
+constexpr float WHEEL_RADIUS_M = 0.130f;
+constexpr float COUNTS_PER_REV = 8192.0f;
+constexpr float METERS_PER_TICK = (2.0f * 3.14159265f * WHEEL_RADIUS_M) / COUNTS_PER_REV;
+constexpr float MAX_WHEEL_SPEED_MPS = 0.50f;      // Matches arduino_bridge_node max_linear_speed_mps
+constexpr unsigned long PID_PERIOD_MS = 40;       // 25 Hz fixed control loop (dt = 0.040 s)
+constexpr float PID_DT_S = PID_PERIOD_MS / 1000.0f;
+constexpr float STALL_CMD_THRESHOLD = 0.15f;      // |normCmd| above this counts as "commanded motion"
+constexpr unsigned long STALL_TIMEOUT_MS = 200;   // zero ticks for this long while commanded -> stall
+constexpr float PID_STOP_EPS_MPS = 0.005f;        // target below this -> integrator reset, output 0
+constexpr float PID_INTEGRAL_LIMIT = 0.40f;       // anti-windup clamp on the integral term
 
 // --- Encoder pins (AMT102-V quadrature, factory preset 2048 PPR -> 4x = 8192 CPR) ---
 // NOTE: The encoders are mounted at their factory DIP preset (2048 PPR), so the
@@ -75,6 +89,61 @@ bool benchMode = false;
 unsigned long benchStartMs = 0;
 int benchLeftUs = PWM_NEUTRAL_US;
 int benchRightUs = PWM_NEUTRAL_US;
+
+// --- Closed-loop velocity PID state ---
+// Defaults to OPEN-LOOP on boot for demonstration safety; enable via "<PID,1>".
+bool closedLoopEnabled = false;
+float targetLeftNorm = 0.0f;   // latest normalized drive command (open-loop or PID target)
+float targetRightNorm = 0.0f;
+long prevLeftTicks = 0;
+long prevRightTicks = 0;
+unsigned long lastPidMs = 0;
+unsigned long leftStallMs = 0;
+unsigned long rightStallMs = 0;
+bool stallLatched = false;     // latches on stall until command cleared or <PID,0>
+
+// Discrete velocity PID with feedforward, derivative-on-measurement and
+// clamped-integral anti-windup. One instance per wheel.
+struct VelocityPID {
+  float kp = 0.80f;
+  float ki = 1.20f;
+  float kd = 0.02f;
+  float integral = 0.0f;
+  float prevMeasMps = 0.0f;
+  float integralLimit = PID_INTEGRAL_LIMIT;
+
+  void reset() {
+    integral = 0.0f;
+    prevMeasMps = 0.0f;
+  }
+
+  float compute(float targetMps, float measMps, float dt) {
+    // Stop command: zero output and reset so no windup survives a halt.
+    if (fabs(targetMps) < PID_STOP_EPS_MPS) {
+      reset();
+      return 0.0f;
+    }
+    float error = targetMps - measMps;
+    integral += error * dt;
+    if (integral > integralLimit) integral = integralLimit;
+    if (integral < -integralLimit) integral = -integralLimit;
+
+    // Derivative on measurement avoids setpoint-step derivative kick.
+    float dMeas = (measMps - prevMeasMps) / dt;
+    prevMeasMps = measMps;
+
+    float ffNorm = targetMps / MAX_WHEEL_SPEED_MPS;
+    float pidTrim = (kp * error) + (ki * integral) - (kd * dMeas);
+    float outNorm = ffNorm + pidTrim;
+
+    if (outNorm > 1.0f) outNorm = 1.0f;
+    if (outNorm < -1.0f) outNorm = -1.0f;
+    return outNorm;
+  }
+};
+
+VelocityPID leftPid;
+VelocityPID rightPid;
 
 void updateLeftEncoder() {
   uint8_t curr = (digitalRead(LEFT_ENC_A) << 1) | digitalRead(LEFT_ENC_B);
@@ -206,14 +275,96 @@ void handleBenchPacket(const char* packet, char* firstComma) {
   Serial.println(benchRightUs);
 }
 
+// Handle a "PID,..." or "GAIN,..." packet.
+//   "PID,1"            -> enable closed-loop velocity PID (resets integrators)
+//   "PID,0"            -> revert to pure open-loop (resets integrators, clears stall latch)
+//   "GAIN,kp,ki,kd"    -> live-update gains during Foxglove step-response tuning
+// Replies: <PID_ON> / <PID_OFF> / <GAIN_SET,kp,ki,kd> / <PID_ERR>
+void handlePidPacket(const char* packet, char* firstComma) {
+  if (strncmp(packet, "PID", 3) == 0) {
+    char* secondComma = strchr(firstComma + 1, ',');
+    if (secondComma == nullptr) {
+      // Two-field form: PID,<0|1>
+      if (firstComma[1] == '1') {
+        closedLoopEnabled = true;
+        stallLatched = false;
+        leftPid.reset();
+        rightPid.reset();
+        Serial.println("<PID_ON>");
+      } else if (firstComma[1] == '0') {
+        closedLoopEnabled = false;
+        stallLatched = false;
+        leftPid.reset();
+        rightPid.reset();
+        Serial.println("<PID_OFF>");
+      } else {
+        Serial.println("<PID_ERR>");
+      }
+    } else {
+      Serial.println("<PID_ERR>");
+    }
+    return;
+  }
+
+  if (strncmp(packet, "GAIN", 4) == 0) {
+    char* p1 = strchr(firstComma + 1, ',');
+    char* p2 = (p1 != nullptr) ? strchr(p1 + 1, ',') : nullptr;
+    if (p1 == nullptr || p2 == nullptr) {
+      Serial.println("<PID_ERR>");
+      return;
+    }
+    float kp = static_cast<float>(strtod(firstComma + 1, nullptr));
+    float ki = static_cast<float>(strtod(p1 + 1, nullptr));
+    float kd = static_cast<float>(strtod(p2 + 1, nullptr));
+    // Sanity bounds: reject NaN/garbage and absurd gains that would slam the ESCs.
+    if (!isfinite(kp) || !isfinite(ki) || !isfinite(kd) ||
+        fabs(kp) > 20.0f || fabs(ki) > 50.0f || fabs(kd) > 5.0f) {
+      Serial.println("<PID_ERR>");
+      return;
+    }
+    leftPid.kp = rightPid.kp = kp;
+    leftPid.ki = rightPid.ki = ki;
+    leftPid.kd = rightPid.kd = kd;
+    leftPid.reset();
+    rightPid.reset();
+    Serial.print("<GAIN_SET,");
+    Serial.print(kp, 3);
+    Serial.print(',');
+    Serial.print(ki, 3);
+    Serial.print(',');
+    Serial.println(kd, 3);
+    return;
+  }
+
+  Serial.println("<PID_ERR>");
+}
+
 void parsePacket(const char* packet) {
   // Expected formats:
   //   "L_speed,R_speed"  (e.g., "0.500,-0.250")  -> drive command
   //   "CAL,1" / "CAL,0"                          -> start / stop encoder calibration
   //   "BENCH,1" / "BENCH,0"                      -> enter / exit bench mode
   //   "BENCH,P" / "BENCH,P,L" / "BENCH,P,R"      -> set pulse width (1000-2000 us)
+  //   "PID,1" / "PID,0"                          -> enable / disable closed-loop velocity PID
+  //   "GAIN,kp,ki,kd"                            -> live-update PID gains
   char* commaPtr = strchr(packet, ',');
   if (commaPtr == nullptr) {
+    return;
+  }
+
+  if (strncmp(packet, "PID", 3) == 0 || strncmp(packet, "GAIN", 4) == 0) {
+    // Strip the trailing ",CK" checksum field first (readSerialStream() already
+    // validated it), then dispatch the PID/GAIN command.
+    char* ckComma = strrchr(packet, ',');
+    if (ckComma != nullptr) {
+      *ckComma = '\0';
+    }
+    char* pidComma = strchr(packet, ',');
+    if (pidComma == nullptr) {
+      return;
+    }
+    handlePidPacket(packet, pidComma);
+    lastValidCmdMs = millis();
     return;
   }
 
@@ -264,15 +415,81 @@ void parsePacket(const char* packet) {
   float leftCmd = static_cast<float>(strtod(packet, nullptr));
   float rightCmd = static_cast<float>(strtod(commaPtr + 1, nullptr));
 
-  int leftUs = speedToMicroseconds(leftCmd, LEFT_DIR);
-  int rightUs = speedToMicroseconds(rightCmd, RIGHT_DIR);
+  // Cache the normalized targets. When closed-loop PID is enabled the actual
+  // PWM is computed by updateVelocityControl() at 25 Hz; open-loop mode still
+  // writes PWM directly here for zero-latency bench response.
+  targetLeftNorm = clampFloat(leftCmd, -1.0f, 1.0f);
+  targetRightNorm = clampFloat(rightCmd, -1.0f, 1.0f);
 
-  leftEsc.writeMicroseconds(leftUs);
-  rightEsc.writeMicroseconds(rightUs);
+  if (!closedLoopEnabled) {
+    int leftUs = speedToMicroseconds(targetLeftNorm, LEFT_DIR);
+    int rightUs = speedToMicroseconds(targetRightNorm, RIGHT_DIR);
+    leftEsc.writeMicroseconds(leftUs);
+    rightEsc.writeMicroseconds(rightUs);
+  }
 
   lastValidCmdMs = millis();
   failsafeEngaged = false;
   digitalWrite(LED_BUILTIN, HIGH);
+}
+
+// Fixed-rate 25 Hz closed-loop velocity control.
+// Called from loop() whenever the sketch is actively driving (not calibrating,
+// not in bench mode, failsafe disengaged). Computes wheel speeds from the
+// quadrature tick deltas, runs the per-wheel PID, and writes the resulting PWM.
+void updateVelocityControl(unsigned long now) {
+  if ((now - lastPidMs) < PID_PERIOD_MS) {
+    return;
+  }
+  lastPidMs = now;
+
+  noInterrupts();
+  long lTicksNow = leftTicks;
+  long rTicksNow = rightTicks;
+  interrupts();
+
+  long dLeft = lTicksNow - prevLeftTicks;
+  long dRight = rTicksNow - prevRightTicks;
+  prevLeftTicks = lTicksNow;
+  prevRightTicks = rTicksNow;
+
+  // Encoder stall/disconnect watchdog: commanded motion with zero ticks for
+  // STALL_TIMEOUT_MS -> snap to neutral and LATCH until the command is cleared
+  // (|target| <= threshold) or closed-loop is disabled via <PID,0>.
+  bool leftCommanded = fabs(targetLeftNorm) > STALL_CMD_THRESHOLD;
+  bool rightCommanded = fabs(targetRightNorm) > STALL_CMD_THRESHOLD;
+  leftStallMs = (leftCommanded && dLeft == 0) ? (leftStallMs + PID_PERIOD_MS) : 0;
+  rightStallMs = (rightCommanded && dRight == 0) ? (rightStallMs + PID_PERIOD_MS) : 0;
+  if (!stallLatched && (leftStallMs > STALL_TIMEOUT_MS || rightStallMs > STALL_TIMEOUT_MS)) {
+    stallLatched = true;
+    leftPid.reset();
+    rightPid.reset();
+    applyNeutralFailsafe();
+    Serial.print("<STALL,");
+    Serial.println((leftStallMs > STALL_TIMEOUT_MS) ? 'L' : 'R');
+    return;
+  }
+  // Latch re-arm: a cleared command or an explicit <PID,0> releases it.
+  if (stallLatched && !leftCommanded && !rightCommanded) {
+    stallLatched = false;
+    leftPid.reset();
+    rightPid.reset();
+  }
+  if (stallLatched) {
+    return;  // hold neutral while latched
+  }
+
+  float measLeftMps = (static_cast<float>(dLeft) * METERS_PER_TICK) / PID_DT_S;
+  float measRightMps = (static_cast<float>(dRight) * METERS_PER_TICK) / PID_DT_S;
+
+  float targetLeftMps = targetLeftNorm * MAX_WHEEL_SPEED_MPS;
+  float targetRightMps = targetRightNorm * MAX_WHEEL_SPEED_MPS;
+
+  float uLeft = leftPid.compute(targetLeftMps, measLeftMps, PID_DT_S);
+  float uRight = rightPid.compute(targetRightMps, measRightMps, PID_DT_S);
+
+  leftEsc.writeMicroseconds(speedToMicroseconds(uLeft, LEFT_DIR));
+  rightEsc.writeMicroseconds(speedToMicroseconds(uRight, RIGHT_DIR));
 }
 
 // Simple additive checksum: sum of all bytes in the frame body (between '<' and '>'),
@@ -350,6 +567,7 @@ void setup() {
 
   lastValidCmdMs = millis();
   lastTelemetryMs = millis();
+  lastPidMs = millis();
 
   // Tell the bridge the sketch is running and ESCs are armed.
   // (The bridge stays silent until it sees this or a telemetry frame, so the
@@ -387,6 +605,11 @@ void loop() {
                               static_cast<int>((benchLeftUs - PWM_NEUTRAL_US) * LEFT_DIR));
     rightEsc.writeMicroseconds(PWM_NEUTRAL_US +
                                static_cast<int>((benchRightUs - PWM_NEUTRAL_US) * RIGHT_DIR));
+  } else if (closedLoopEnabled && !failsafeEngaged) {
+    // Closed-loop velocity PID (task 4.2d): 25 Hz trim on top of the cached
+    // normalized drive targets. Open-loop mode writes PWM directly in
+    // parsePacket() instead, so this branch is the only actuator path here.
+    updateVelocityControl(now);
   }
 
   // Microcontroller-level <250 ms serial timeout failsafe
@@ -397,6 +620,13 @@ void loop() {
       failsafeEngaged = true;
       digitalWrite(LED_BUILTIN, LOW);
     }
+    // Zero windup across a link drop: reset both integrators and release any
+    // stall latch so the next command starts from a clean PID state.
+    leftPid.reset();
+    rightPid.reset();
+    stallLatched = false;
+    leftStallMs = 0;
+    rightStallMs = 0;
     // Serial silence always kills bench mode: pulses snap to neutral and
     // the mode exits, so a disconnected/corrupted link can never leave the
     // wheels driven by a stale bench pulse.

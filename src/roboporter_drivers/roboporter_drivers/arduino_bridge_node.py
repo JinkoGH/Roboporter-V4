@@ -114,6 +114,20 @@ def format_cal_command(action: str) -> bytes:
     return f'<{body},{ck}>\n'.encode('ascii')
 
 
+def format_pid_command(enable: bool) -> bytes:
+    """Build a `<PID,1,CK>` / `<PID,0,CK>` closed-loop toggle packet with checksum."""
+    body = f'PID,{1 if enable else 0}'
+    ck = sum(body.encode('ascii')) & 0xFF
+    return f'<{body},{ck}>\n'.encode('ascii')
+
+
+def format_gain_command(kp: float, ki: float, kd: float) -> bytes:
+    """Build a `<GAIN,kp,ki,kd,CK>` live-gain-update packet with checksum."""
+    body = f'GAIN,{kp:.3f},{ki:.3f},{kd:.3f}'
+    ck = sum(body.encode('ascii')) & 0xFF
+    return f'<{body},{ck}>\n'.encode('ascii')
+
+
 class ArduinoBridgeNode(Node):
     """Bridges /cmd_vel to the Arduino Mega over USB serial and publishes telemetry."""
 
@@ -126,15 +140,23 @@ class ArduinoBridgeNode(Node):
         def num():
             return ParameterDescriptor(dynamic_typing=True)   # fresh object per parameter
 
-        self.declare_parameter('serial_port', '/dev/ttyACM1')          # Arduino port (or a /dev/serial/by-id path)
-        self.declare_parameter('auto_detect_port', True)               # Fall back to first Arduino if serial_port missing
-        self.declare_parameter('baud_rate', 115200, num())               # Must match Serial.begin(115200) in firmware
-        self.declare_parameter('tx_rate_hz', 25.0, num())                # Serial packet transmit frequency (40 ms period)
-        self.declare_parameter('wheel_separation_m', 0.45, num())        # Track width W between left & right wheels (m)
-        self.declare_parameter('max_linear_speed_mps', 0.50, num())      # Speed corresponding to full +/-1.0 motor command
-        self.declare_parameter('cmd_timeout_sec', 0.25, num())           # Send zero if /cmd_vel stalls for this long
-        self.declare_parameter('link_timeout_sec', 0.5, num())           # Stop TX if no frames from Arduino for this long
-        self.declare_parameter('reconnect_period_sec', 1.0, num())       # How often to retry opening the port
+        self.declare_parameter('serial_port', '/dev/ttyACM1')           # Arduino port (or a /dev/serial/by-id path)
+        self.declare_parameter('auto_detect_port', True)                # Fall back to first Arduino if serial_port missing
+        self.declare_parameter('baud_rate', 115200, num())              # Must match Serial.begin(115200) in firmware
+        self.declare_parameter('tx_rate_hz', 25.0, num())               # Serial packet transmit frequency (40 ms period)
+        self.declare_parameter('wheel_separation_m', 0.45, num())       # Track width W between left & right wheels (m)
+        self.declare_parameter('max_linear_speed_mps', 0.50, num())     # Speed corresponding to full +/-1.0 motor command
+        self.declare_parameter('cmd_timeout_sec', 0.25, num())          # Send zero if /cmd_vel stalls for this long
+        self.declare_parameter('link_timeout_sec', 0.5, num())          # Stop TX if no frames from Arduino for this long
+        self.declare_parameter('reconnect_period_sec', 1.0, num())      # How often to retry opening the port
+        
+        # Closed-loop velocity PID (task 4.2d). The firmware defaults to open-loop
+        # on boot; these values are sent via <PID,...>/<GAIN,...> packets when the
+        # corresponding services are called (or at startup if pid_enable is true).
+        self.declare_parameter('pid_enable', False)     # Send <PID,1> once the link is up
+        self.declare_parameter('pid_kp', 0.60, num())   # Proportional gain (tuning start point)
+        self.declare_parameter('pid_ki', 0.00, num())   # Integral gain (tuning start point)
+        self.declare_parameter('pid_kd', 0.00, num())   # Derivative gain (tuning start point)
 
         # 2. Internal State Variables
         self.port_param = str(self.get_parameter('serial_port').value)
@@ -175,6 +197,10 @@ class ArduinoBridgeNode(Node):
         self.calibrate_start = None     # when the last <CAL_START> arrived
         self.calib_counts = None        # ticks-per-rev computed from the last <CAL_DONE>
         self._pending_cal = None        # 'CAL,1'/'CAL,0' queued for the next TX cycle
+        self._pending_ctrl = None       # '<PID,...>'/'<GAIN,...>' bytes queued for the next TX cycle
+        self.pid_enabled = False        # True once the sketch confirmed <PID_ON>
+        self.pid_stall = False          # True while the sketch reports a latched stall
+        self._pid_startup_sent = False  # guard: send startup <PID>/<GAIN> packets only once
 
         # 3. Subscribers, Publishers & Services
         self.create_subscription(Twist, '/cmd_vel', self._cmd_cb, 10)
@@ -182,6 +208,8 @@ class ArduinoBridgeNode(Node):
         self.batt_pub = self.create_publisher(Float32, '/battery_status', 10)
         self.create_service(Trigger, '/reset_odometry', self._reset_odom_cb)
         self.create_service(SetBool, '/calibrate_encoders', self._calibrate_cb)
+        self.create_service(SetBool, '/set_pid_enable', self._set_pid_enable_cb)
+        self.create_service(SetBool, '/set_pid_gains', self._set_pid_gains_cb)
 
         # 4. Serial Connection & Periodic I/O Loop
         self._connect_serial()
@@ -310,6 +338,75 @@ class ArduinoBridgeNode(Node):
             response.message = 'Calibration abort requested.'
         return response
 
+    def _queue_ctrl(self, packet: bytes) -> None:
+        """Queue a PID/GAIN packet for the next TX cycle (never before <READY>)."""
+        self._pending_ctrl = packet
+
+    def _set_pid_enable_cb(self, request: SetBool.Request,
+                           response: SetBool.Response) -> SetBool.Response:
+        """
+        Service callback for `/set_pid_enable` (std_srvs/SetBool).
+
+        `data=True` enables the firmware's closed-loop velocity PID
+         (`<PID,1>`); `data=False` reverts to pure open-loop (`<PID,0>`).
+         The packet is queued for the next TX cycle and only sent once the
+         sketch has reported READY (the node must not write before then).
+        """
+        if self.ser is None or not self.ser.is_open or not self.link_up:
+            response.success = False
+            response.message = 'Arduino link is down; cannot toggle PID. ' \
+                               'Wait until the sketch reports READY, then retry.'
+            return response
+        self._queue_ctrl(format_pid_command(request.data))
+        response.success = True
+        response.message = ('Closed-loop PID enable requested.' if request.data
+                            else 'Open-loop revert requested.')
+        return response
+
+    def _set_pid_gains_cb(self, request: SetBool.Request,
+                          response: SetBool.Response) -> SetBool.Response:
+        """
+        Service callback for `/set_pid_gains` (std_srvs/SetBool).
+
+        Sends the current `pid_kp`/`pid_ki`/`pid_kd` node parameters as a
+         `<GAIN,kp,ki,kd>` packet so gains can be live-updated during Foxglove
+         step-response tuning. Change the parameters first (e.g.
+         `ros2 param set /arduino_bridge_node pid_kp 0.8`), then call this
+         service. `data=False` is a no-op confirmation.
+        """
+        if self.ser is None or not self.ser.is_open or not self.link_up:
+            response.success = False
+            response.message = 'Arduino link is down; cannot update gains. ' \
+                               'Wait until the sketch reports READY, then retry.'
+            return response
+        if not request.data:
+            response.success = True
+            response.message = 'No gain update requested (data=False).'
+            return response
+        kp = float(self.get_parameter('pid_kp').value)
+        ki = float(self.get_parameter('pid_ki').value)
+        kd = float(self.get_parameter('pid_kd').value)
+        self._queue_ctrl(format_gain_command(kp, ki, kd))
+        response.success = True
+        response.message = f'Gain update queued: kp={kp}, ki={ki}, kd={kd}.'
+        return response
+
+    def _send_startup_pid(self, now: Time) -> None:
+        """
+        One-shot startup sequence: once the link is up, send the configured
+         `<GAIN,...>` packet followed by `<PID,1>` if `pid_enable` is true.
+         Sent only after the first <READY> so the bootloader window is safe.
+        """
+        if self._pid_startup_sent or self.boot_count == 0:
+            return
+        self._pid_startup_sent = True
+        kp = float(self.get_parameter('pid_kp').value)
+        ki = float(self.get_parameter('pid_ki').value)
+        kd = float(self.get_parameter('pid_kd').value)
+        self._queue_ctrl(format_gain_command(kp, ki, kd))
+        if bool(self.get_parameter('pid_enable').value):
+            self._queue_ctrl(format_pid_command(True))
+
     def _calib_watchdog(self, now: Time) -> None:
         """
         Safety net for the calibration flow: if the sketch never reports
@@ -391,6 +488,35 @@ class ArduinoBridgeNode(Node):
             self.get_logger().info(f'Bench mode frame from sketch: <{frame}>')
             self.last_rx_time = now
             return
+        if frame == 'PID_ON':
+            self.pid_enabled = True
+            self.pid_stall = False
+            self.get_logger().info('Closed-loop velocity PID ENABLED on the sketch.')
+            self.last_rx_time = now
+            return
+        if frame == 'PID_OFF':
+            self.pid_enabled = False
+            self.pid_stall = False
+            self.get_logger().info('Closed-loop velocity PID disabled; sketch is open-loop.')
+            self.last_rx_time = now
+            return
+        if frame == 'PID_ERR':
+            self.get_logger().warning(
+                'Sketch rejected a PID/GAIN packet (malformed or out-of-range gains).')
+            self.last_rx_time = now
+            return
+        if frame.startswith('GAIN_SET'):
+            self.get_logger().info(f'PID gains updated on the sketch: <{frame}>')
+            self.last_rx_time = now
+            return
+        if frame.startswith('STALL'):
+            self.pid_stall = True
+            wheel = frame[-1] if len(frame) > 5 else '?'
+            self.get_logger().warning(
+                f'STALL detected on wheel {wheel}: commanded motion with zero encoder ticks. '
+                'Sketch has snapped to neutral and latched until the command is cleared.')
+            self.last_rx_time = now
+            return
         parts = frame.split(',')
         if len(parts) < 2:
             return
@@ -422,6 +548,7 @@ class ArduinoBridgeNode(Node):
             self._serial_io(now)
 
         self._calib_watchdog(now)
+        self._send_startup_pid(now)
         self._publish_odom(now)
 
     def _serial_io(self, now: Time) -> None:
@@ -466,8 +593,12 @@ class ArduinoBridgeNode(Node):
         # 3. Transmit motor command packet (ONLY while the sketch is running)
         #    A queued calibration request (<CAL,1>/<CAL,0>) takes priority over
         #    the drive command for one cycle; the sketch ignores drive packets
-        #    while calibrating anyway.
-        if self._pending_cal is not None:
+        #    while calibrating anyway. A queued PID/GAIN control packet takes
+        #    priority over everything (one packet per TX cycle).
+        if self._pending_ctrl is not None:
+            packet = self._pending_ctrl
+            self._pending_ctrl = None
+        elif self._pending_cal is not None:
             packet = format_cal_command(self._pending_cal[-1])
             self._pending_cal = None
         else:
