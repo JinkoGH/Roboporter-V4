@@ -15,6 +15,7 @@ If all sources are stale (older than `source_timeout_sec`) or manual mode is
 import rclpy
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, ReliabilityPolicy, HistoryPolicy
+from diagnostic_msgs.msg import DiagnosticArray, DiagnosticStatus, KeyValue
 from geometry_msgs.msg import Twist
 from std_srvs.srv import SetBool
 
@@ -64,6 +65,7 @@ class CmdVelMux(Node):
 
         # 4. Publishers & Services
         self.cmd_pub = self.create_publisher(Twist, '/cmd_vel', CMD_QOS)
+        self.diag_pub = self.create_publisher(DiagnosticArray, '/diagnostics', 10)
         self.create_service(SetBool, '/set_operation_mode', self._mode_cb)
 
         # 5. Periodic Arbitration Timer
@@ -110,27 +112,54 @@ class CmdVelMux(Node):
         now = self.get_clock().now()
 
         # Force zero twist when any of the conditions are triggered
-        if not self.manual_enabled:                                         # Operator lockout engaged via /set_operation_mode
+        if not self.manual_enabled:             # Operator lockout engaged via /set_operation_mode
             selected = 'lockout'
             out_twist = Twist()
-        elif self._is_fresh('failsafe', now):                               # Priority 1: Watchdog failsafe active
+        elif self._is_fresh('failsafe', now):   # Priority 1: Watchdog failsafe active
             selected = 'failsafe'
             out_twist = Twist()
-        elif self._is_fresh('teleop', now):                                 # Priority 2: Fresh manual gamepad velocity command
+        elif self._is_fresh('teleop', now):     # Priority 2: Fresh manual gamepad velocity command
             selected = 'teleop'
             out_twist = self.channels['teleop']['msg']
-        elif self._is_fresh('nav', now):                                    # Priority 3: Fresh autonomous navigation command (reserved for Phase 2 Nav2)
+        elif self._is_fresh('nav', now):        # Priority 3: Fresh autonomous navigation command (reserved for Phase 2 Nav2)
             selected = 'nav'
             out_twist = self.channels['nav']['msg']
-        else:                                                               # Fallback: All channels stale/silent -> publish safe zero Twist
+        else:                                   # Fallback: All channels stale/silent -> publish safe zero Twist
             selected = 'idle_zero'
             out_twist = Twist()
 
-        if selected != self.active_channel:                                 # Log only on state transitions so the console is not flooded
+        if selected != self.active_channel:     # Log only on state transitions so the console is not flooded
             self.active_channel = selected
             self.get_logger().info(f'Mux active source -> {self.active_channel}')
 
         self.cmd_pub.publish(out_twist)
+        self._publish_diagnostics(now, selected, out_twist)
+
+    def _publish_diagnostics(self, now, selected: str, out_twist: Twist):
+        """
+        Publish a DiagnosticArray on /diagnostics so Foxglove (and `ros2 topic echo`)
+         can show WHICH arbitration condition is currently active:
+          - active_source: which channel the mux is forwarding (or failsafe/idle_zero)
+          - manual_enabled: operator lockout state from /set_operation_mode
+          - failsafe_active / teleop_fresh / nav_fresh: per-channel freshness
+        """
+        diag = DiagnosticArray()
+        diag.header.stamp = now.to_msg()
+
+        status = DiagnosticStatus()
+        status.name = 'cmd_vel_mux'
+        status.level = 0 if selected in ('teleop', 'nav') else 2   # OK vs ERROR
+        status.message = f'Active source: {selected}'
+        status.values = [
+            KeyValue('active_source', selected),
+            KeyValue('manual_enabled', str(self.manual_enabled)),
+            KeyValue('failsafe_active', str(self._is_fresh('failsafe', now))),
+            KeyValue('teleop_fresh', str(self._is_fresh('teleop', now))),
+            KeyValue('nav_fresh', str(self._is_fresh('nav', now))),
+            KeyValue('out_linear_x', f'{out_twist.linear.x:.3f}'),
+        ]
+        diag.status.append(status)
+        self.diag_pub.publish(diag)
 
 
 def main(args=None):
