@@ -148,7 +148,7 @@ class CmdVelMux(Node):
 
         status = DiagnosticStatus()
         status.name = 'cmd_vel_mux'
-        status.level = 0 if selected in ('teleop', 'nav') else 2   # OK vs ERROR
+        status.level = DiagnosticStatus.OK if selected in ('teleop', 'nav') else DiagnosticStatus.ERROR
         status.message = f'Active source: {selected}'
         status.values = [
             KeyValue(key='active_source', value=str(selected)),
