@@ -42,10 +42,21 @@ from nav_msgs.msg import Odometry
 from rcl_interfaces.msg import ParameterDescriptor
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
+from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy
 from std_msgs.msg import Float32
 from std_srvs.srv import SetBool, Trigger
 
 MAX_FRAME_LEN = 128  # bytes; longer "frames" are treated as line noise
+
+# Best-effort QoS for the command input: MUST match the publisher in cmd_vel_mux
+# (which publishes /cmd_vel as BEST_EFFORT). A RELIABLE subscriber is QoS-
+# incompatible with a BEST_EFFORT publisher and would silently receive no
+# messages at all, leaving the motors unresponsive.
+CMD_QOS = QoSProfile(
+    depth=10,
+    reliability=ReliabilityPolicy.BEST_EFFORT,
+    history=HistoryPolicy.KEEP_LAST,
+)
 
 
 def clamp(val: float, low: float, high: float) -> float:
@@ -144,7 +155,9 @@ class ArduinoBridgeNode(Node):
         self.right_ticks = 0
 
         # 3. Subscribers, Publishers & Services
-        self.create_subscription(Twist, '/cmd_vel', self._cmd_cb, 10)
+        #    /cmd_vel uses best-effort QoS to stay compatible with cmd_vel_mux's
+        #    best-effort publisher (see CMD_QOS above).
+        self.create_subscription(Twist, '/cmd_vel', self._cmd_cb, CMD_QOS)
         self.odom_pub = self.create_publisher(Odometry, '/odom', 10)
         self.batt_pub = self.create_publisher(Float32, '/battery_status', 10)
         self.create_service(Trigger, '/reset_odometry', self._reset_odom_cb)
