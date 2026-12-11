@@ -62,9 +62,9 @@ Communication within the Roboporter framework is divided across continuous high-
 |                                        | `ultrasonic_driver_node`            | GPIO / USB Serial (`/dev/ttyACM0`)                 | Topic (Publisher)                | `/ultrasonic/ranges`                                                | `sensor_msgs/msg/Range`                         |
 | **RPi 4B: Microcontroller Bridge**     | `arduino_bridge_node`               | `/cmd_vel` (from Mux), USB Serial (`/dev/ttyACM1`) | Topic (Subscriber / Publisher)   | `/odom`, `/battery_status`                                          | `nav_msgs/msg/Odometry`, `std_msgs/msg/Float32` |
 |                                        | `arduino_bridge_node`               | `/reset_odometry` _(Request)_                      | Service (Server)                 | Reset stored encoder counts & zero $(x,y,\theta)$ pose _(Response)_ | `std_srvs/srv/Trigger`                          |
-|                                        | `arduino_bridge_node`               | `/calibrate_encoders` _(Request)_                  | Service (Server)                 | Start/abort encoder calibration: sketch spins wheels slowly ~3 s and reports tick counts _(Response)_ | `std_srvs/srv/SetBool`                          |
+|                                        | `arduino_bridge_node`               | `/calibrate_encoders` _(Request)_                  | Service (Server)                 | Encoder calibration _(NOT IMPLEMENTED — stub; calibration flow lives on the firmware branch)_ _(Response)_ | `std_srvs/srv/SetBool`                          |
 | **RPi 4B: Telemetry Gateway Layer**    | `foxglove_bridge`                   | `/scan`, `/odom`, `/tf`, `/sys_health`             | Topic (Subscriber) / WS Server   | Encapsulated WebSocket Stream                                       | `ros-lyrical-foxglove-bridge` (TCP Port 8765)    |
-| **Arduino Mega 2560 R3 Firmware**      | `embedded_control_loop`             | Serial commands (`cmd_vel`), AMT102-V Encoders    | Hardware Control / Serial Bridge | Dual PWM outputs to Mtronics ESCs                                   | 5V PWM signal / `analogWrite`                   |
+| **Arduino Mega 2560 R3 Firmware**      | `embedded_control_loop`             | Serial commands (`cmd_vel`), AMT102-V Encoders    | Hardware Control / Serial Bridge | Dual PWM outputs to Mtronics ESCs                                   | 5V servo-style PWM pulses (`Servo.writeMicroseconds`) |
 
 ---
 
@@ -112,10 +112,6 @@ Roboporter-V4/
 ├── docs/                           # Architecture diagrams, task lists, and project documentation
 ├── firmware/                       # Embedded MCU microcode
 │   └── arduino_mega_control/       # Arduino Mega 2560 R3 firmware (PID motor loops & encoder ISRs)
-├── Images/                         # Project diagrams and computation graph assets
-│   ├── Hardware-Bounded-Computation-Graph.svg
-│   ├── Hardware-Bounded-Computation-Graph-TB.svg
-│   └── Layered-Software-Abstraction.svg
 ├── LICENSE                         # Project license
 ├── README.md                       # Project overview and setup instructions
 ├── src/                            # ROS 2 Colcon Workspace Source Directory
@@ -329,37 +325,22 @@ echo "source ~/roboporter_ws/install/setup.bash" >> ~/.bashrc
 
 > **Why this is needed:** By default, ROS 2 (Fast DDS) discovers peers on the network via **multicast** (port 7400). Multicast over Wi-Fi — especially through a phone hotspot and WSL2 mirrored networking — is frequently dropped or severely delayed, which can cause the Raspberry Pi to take **several minutes** to register teleop inputs from the Operator PC. Running a **Fast DDS Discovery Server** converts all discovery traffic to **unicast TCP** against a single known endpoint, reducing discovery time from minutes to under a second.
 
-1. **Install the discovery server package on the Raspberry Pi 4B:**
-
-   ```bash
-   sudo apt install -y ros-lyrical-ros-dds-network-transport
-   ```
-
-2. **Start the discovery server on the Raspberry Pi 4B** (run this before any ROS 2 nodes, e.g. in a dedicated SSH terminal or as a background service):
+1. **Start the discovery server on the Raspberry Pi 4B** (run this before any ROS 2 nodes, e.g. in a dedicated SSH terminal or as a background service):
 
    ```bash
    export ROS_DOMAIN_ID=1
-   ros2 run ros_dds_network_transport discovery_server -p 11811
+   fastdds discovery -i 0 -p 11811
    ```
 
    > To run it automatically at boot, create a systemd service (e.g. `/etc/systemd/system/dds-discovery.service`) that executes the command above as the `roboporter` user.
 
-3. **Point both machines at the discovery server** by exporting `ROS_DISCOVERY_SERVER` before launching any ROS 2 nodes. Add to `~/.bashrc` on **both** the Operator PC (WSL2) and the Raspberry Pi 4B:
+2. **Point both machines at the discovery server** by exporting `ROS_DISCOVERY_SERVER` before launching any ROS 2 nodes. Add to `~/.bashrc` on **both** the Operator PC (WSL2) and the Raspberry Pi 4B:
 
    ```bash
    export ROS_DISCOVERY_SERVER=10.218.149.183:11811
    ```
 
    *(Update the IP if the hotspot DHCP address changes; `roboporter-rpi4.local` may also work if mDNS resolves correctly.)*
-
-4. **Verify discovery is working:** with the teleop pipeline running on the PC, confirm the RPi receives commands immediately (no multi-minute delay):
-
-   ```bash
-   # On the Raspberry Pi 4B
-   ros2 topic hz /teleop_cmd_vel
-   ```
-
-   The `watchdog_node` should log `Watchdog state -> CLEARED (teleop active)` within ~1 second of holding `LB` on the gamepad.
 
 > **Note:** All ROS 2 nodes on both machines must use the same `ROS_DOMAIN_ID=1` and the same discovery server address. If the discovery server is unreachable, nodes fall back to default multicast discovery and the slow-deployment behaviour returns.
 

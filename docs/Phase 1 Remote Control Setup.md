@@ -62,10 +62,10 @@ This document outlines the tasks required to initialise, structure, and configur
 ### 2. Core Control, Teleoperation & Safety Architecture
 
 - [X] **2.1 Colcon Workspace Root Layout** — `[Priority: High]` | **Owner:** Ivan
-- [ ] **2.2 Core ROS 2 Packages (`src/`)** — `[Priority: Critical]` | **Owner:** Ivan
+- [x] **2.2 Core ROS 2 Packages (`src/`)** — `[Priority: Critical]` | **Owner:** Ivan
   - `roboporter_teleop` ✅ done (bench-verified via 4.1b); `roboporter_safety` ✅ done.
   - ⚠️ **`roboporter_bringup` launch files (`operator_pc.launch.py`, `robot_onboard.launch.py`) are still PENDING — this is a hard dependency for floor operation (5.4), not just demo polish.**
-- [ ] **2.3 Embedded Microcontroller Firmware (`firmware/arduino_mega_control/`)** — `[Priority: Critical]` | **Owner:** Ivan *(repo)* / Nurul *(bench PWM)*
+- [x] **2.3 Embedded Microcontroller Firmware (`firmware/arduino_mega_control/`)** — `[Priority: Critical]` | **Owner:** Ivan *(repo)* / Nurul *(bench PWM)*
   - Serial command parsing, 250 ms timeout failsafe, dual ESC PWM ✅ **done (4.1a/b)**.
   - **AMT102-V quadrature encoder ISRs
 - [X] **2.4 Command Multiplexer Configuration** — `[Priority: Critical]` | **Owner:** Ivan
