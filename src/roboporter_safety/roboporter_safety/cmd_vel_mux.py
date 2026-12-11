@@ -148,15 +148,15 @@ class CmdVelMux(Node):
 
         status = DiagnosticStatus()
         status.name = 'cmd_vel_mux'
-        status.level = 0 if selected in ('teleop', 'nav') else 2   # OK vs ERROR
+        status.level = DiagnosticStatus.OK if selected in ('teleop', 'nav') else DiagnosticStatus.ERROR
         status.message = f'Active source: {selected}'
         status.values = [
-            KeyValue('active_source', selected),
-            KeyValue('manual_enabled', str(self.manual_enabled)),
-            KeyValue('failsafe_active', str(self._is_fresh('failsafe', now))),
-            KeyValue('teleop_fresh', str(self._is_fresh('teleop', now))),
-            KeyValue('nav_fresh', str(self._is_fresh('nav', now))),
-            KeyValue('out_linear_x', f'{out_twist.linear.x:.3f}'),
+            KeyValue(key='active_source', value=str(selected)),
+            KeyValue(key='manual_enabled', value=str(self.manual_enabled)),
+            KeyValue(key='failsafe_active', value=str(self._is_fresh('failsafe', now))),
+            KeyValue(key='teleop_fresh', value=str(self._is_fresh('teleop', now))),
+            KeyValue(key='nav_fresh', value=str(self._is_fresh('nav', now))),
+            KeyValue(key='out_linear_x', value=f'{out_twist.linear.x:.3f}'),
         ]
         diag.status.append(status)
         self.diag_pub.publish(diag)
