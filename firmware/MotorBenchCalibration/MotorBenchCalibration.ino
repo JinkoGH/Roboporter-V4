@@ -4,22 +4,22 @@
 #include <math.h>
 
 Servo esc;
-const int escPin = 9;
+const int escPin = 10;
 int pulseWidthUs = 1500;
 float targetRpm = 0.0;
 
 //编码器读取声明
 
 const int encoderPinA = 2;
-const int encoderPinB = 4;
-const float countPerCyle = 500.0; // 每圈编码器计数
+const int encoderPinB = 3;
+const float countPerCyle = 2048.0; // 每圈编码器计数
 // 这里用float是为了之后计算圈数时可以保留计算结果为浮点数而不会被截断
 
 // 中断会修改它；用有符号的 long，计数可以是负数。
 volatile long encoderCount = 0;
 
 const unsigned long sampleIntervalMs = 50; // 每50毫秒采样和pid运算一次
-const unsigned long printIntervalMs = 200; // 每200毫秒串口打印一次
+const unsigned long printIntervalMs = 100; // 每100毫秒串口打印一次
 
 unsigned long lastSampleMs = 0; // 上次采样和pid运算时刻
 unsigned long lastPrintMs = 0; // 上次串口打印时刻
@@ -136,7 +136,7 @@ void loop()
         pulseWidthUs = 1500;
       }
 
-      pulseWidthUs = constrain(pulseWidthUs, 500, 2000);
+      pulseWidthUs = constrain(pulseWidthUs, 1000, 2000);
       esc.writeMicroseconds(pulseWidthUs);
 
       Serial.print("Pulse width (us): ");

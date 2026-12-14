@@ -3,133 +3,104 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#include "EscCalibration.h"
 
-// ------ ESC引脚和电机极性定义 ------
-constexpr uint8_t LEFT_ESC_PIN = 9;     // 左侧esc连接的arduino引脚
-constexpr uint8_t RIGHT_ESC_PIN = 10;   // 右侧esc连接的arduino引脚
-constexpr int LEFT_ESC_DIR = 1;         // +1 = 正接
-constexpr int RIGHT_ESC_DIR = -1;       // -1 = 反向极性用于镜像底盘安装
+float leftUsOut = 0;        // debugging
+float rightUsOut = 0;       // debugging
 
-// ------ Mtronics Viper Marine 15A 电调 PWM 范围（微秒） ------
-constexpr int PWM_MIN_US = 1000;      // 全速倒退脉冲
-constexpr int PWM_NEUTRAL_US = 1500;  // 中位 / 停止 / 报警脉冲
-constexpr int PWM_MAX_US = 2000;      // 全速前进脉冲
+// ------ ESC Pins and Motor Direction ------
+constexpr uint8_t LEFT_ESC_PIN = 9;     // Arduino signal pin for the left ESC
+constexpr uint8_t RIGHT_ESC_PIN = 10;   // Arduino signal pin for the right ESC
+constexpr int LEFT_ESC_DIR = -1;         // Invert the left ESC command for the mirrored motor mounting.
+constexpr int RIGHT_ESC_DIR = 1;       // Keep the right ESC command direction unchanged.
 
-// ------ 安全与定时常数 ------
-constexpr unsigned long SERIAL_BAUD = 115200;       // 串行监视器波特率
-constexpr unsigned long FAILSAFE_TIMEOUT_MS = 250;  // <250毫秒看门狗定时器要求
-constexpr unsigned long TELEMETRY_PERIOD_MS = 40;   // 25Hz遥测输出
-constexpr unsigned long ESC_ARM_DELAY_MS = 2500;    // 2.5s中位脉冲至臂电调
+// ------ Mtronics Viper Marine 15A ESC Pulse Width Limits (us) ------
+constexpr int PWM_MIN_US = 1000;      // Minimum ESC pulse width
+constexpr int PWM_NEUTRAL_US = 1500;  // Neutral pulse width used for stop, arming and failsafe
+constexpr int PWM_MAX_US = 2000;      // Maximum ESC pulse width
+
+// ------ Safety and Timing Constants ------
+constexpr unsigned long SERIAL_BAUD = 115200;       // Serial baud rate
+constexpr unsigned long FAILSAFE_TIMEOUT_MS = 250;  // Serial command timeout in milliseconds (currently 25,000,000 ms).
+constexpr unsigned long TELEMETRY_PERIOD_MS = 40;   // Telemetry interval (25 Hz)
+constexpr unsigned long ESC_ARM_DELAY_MS = 2500;    // Hold both ESCs at neutral for 2.5 s to arm them.
 
 Servo leftEsc;
 Servo rightEsc;
 
-// ------ 用于存储 "<L_speed,R_speed\n>" 格式数据的串行帧缓冲区 ------
-constexpr size_t RX_BUF_SIZE = 48;  // 输入缓冲区数组大小
-char rxBuffer[RX_BUF_SIZE];         // 输入缓冲区
-size_t rxIndex = 0;                 // 输入缓冲区数组索引
-bool inFrame = false;               // 用来告诉程序现在是不是正在接收一条用 < 和 > 包起来的指令，false：目前不在一条指令里面，普通字符先忽略，true：刚收到 < ，接下来的字符要存进rxBuffer
+// ------ Receive Buffer for Serial Frames in the Form "<L_speed,R_speed>" ------
+constexpr size_t RX_BUF_SIZE = 48;  // Receive buffer capacity, including the null terminator
+char rxBuffer[RX_BUF_SIZE];         // Buffer for the current serial frame
+size_t rxIndex = 0;                 // Next write position in the receive buffer
+bool inFrame = false;               // True between '<' and '>': store incoming bytes in rxBuffer. Otherwise, ignore them.
 
-unsigned long lastValidCmdMs = 0;   // 记录上一次被解析器接受的指令是什么时候收到的
-unsigned long lastTelemetryMs = 0;  // 记录上一次回传数据的时刻
-bool failsafeEngaged = true;        // 是否是保护状态，启动时先把状态设为「处于保护」。等收到指令再切出去。
+unsigned long lastValidCmdMs = 0;   // Time when the last valid command was accepted (ms)
+unsigned long lastTelemetryMs = 0;  // Time when telemetry was last sent (ms)
+bool failsafeEngaged = true;        // Start in failsafe and clear it when a valid command arrives.
 
 float leftNormalizedCmd = 0.0;
 float rightNormalizedCmd = 0.0;
 
-// Placeholder encoder counters for Task 4.1 (replaced by ISRs in Task 4.2)（问一下ivan这边为什么是4.1）
-// volatile long leftTicks = 0;
-// volatile long rightTicks = 0;
+// ------ Encoder Configuration ------
+// AMT102-V configuration: 2048 PPR, with both A/B channels decoded at 4x.
+constexpr int ENCODER_PPR = 2048;                          // Pulses per encoder shaft revolution on one channel
+constexpr int ENCODER_COUNTS_PER_REV = ENCODER_PPR * 4;   // Counts per encoder shaft revolution after 4x decoding
 
-// constexpr uint8_t LEFT_ENC_A = 2;
-// constexpr uint8_t LEFT_ENC_B = 3;
-// constexpr uint8_t RIGHT_ENC_A = 18;
-// constexpr uint8_t RIGHT_ENC_B = 19;
+constexpr float MAX_ENCODER_RPM = 100.0;                    // Target encoder shaft speed at full normalized command (RPM)
 
-// // 4x Quadrature state lookup table: index = (prevState << 2) | currState
-// const int8_t QEM_TABLE[16] = {
-//    0, -1,  1,  0,
-//    1,  0,  0, -1,
-//   -1,  0,  0,  1,
-//    0,  1, -1,  0
-// };
+constexpr uint8_t LEFT_ENC_A = 2;                         // Arduino pin for channel A of the left encoder
+constexpr uint8_t LEFT_ENC_B = 3;                         // Arduino pin for channel B of the left encoder
+constexpr uint8_t RIGHT_ENC_A = 18;                       // Arduino pin for channel A of the right encoder
+constexpr uint8_t RIGHT_ENC_B = 19;                       // Arduino pin for channel B of the right encoder
 
-// volatile uint8_t prevLeftState = 0;
-// volatile uint8_t prevRightState = 0;
+// Set the signs so both counts increase when the wheels turn toward the front of the chassis.
+// Set these signs independently of LEFT_ESC_DIR and RIGHT_ESC_DIR.
+constexpr int LEFT_ENC_DIR = 1;                           // Left encoder sign: +1 keeps the lookup result; -1 reverses it.
+constexpr int RIGHT_ENC_DIR = 1;                          // Right encoder sign: +1 keeps the lookup result; -1 reverses it.
 
-// void updateLeftEncoder() {
-//   uint8_t curr = (digitalRead(LEFT_ENC_A) << 1) | digitalRead(LEFT_ENC_B);
-//   leftTicks += QEM_TABLE[(prevLeftState << 2) | curr];
-//   prevLeftState = curr;
-// }
+// Encoder state: cumulative counts and previous A/B levels
+volatile long leftTicks = 0;                              // Cumulative left encoder count
+volatile long rightTicks = 0;                             // Cumulative right encoder count
+volatile uint8_t prevLeftState = 0;                       // Previous A/B logic state of the left encoder
+volatile uint8_t prevRightState = 0;                      // Previous A/B logic state of the right encoder
 
-// void updateRightEncoder() {
-//   uint8_t curr = (digitalRead(RIGHT_ENC_A) << 1) | digitalRead(RIGHT_ENC_B);
-//   // Negate (-=) if right motor is physically mirrored on the chassis
-//   rightTicks += QEM_TABLE[(prevRightState << 2) | curr];
-//   prevRightState = curr;
-// }
-
-// ------ 编码器配置 ------
-// AMT102-V拨到256PPR，A/B两项四倍解码
-constexpr int ENCODER_PPR = 256;                          // 编码器选择的PPR模式（编码器轴转一圈A/B项输出多少个脉冲）
-constexpr int ENCODER_COUNTS_PER_REV = ENCODER_PPR * 4;   // 四倍解码后，编码器轴每转一圈产生的计数次数
-
-constexpr float MAX_ENCODER_RPM = 0.0;                    // 全速时编码器轴的最大转速
-
-constexpr uint8_t LEFT_ENC_A = 2;                         // 左侧编码器A项连接的arduino引脚
-constexpr uint8_t LEFT_ENC_B = 3;                         // 左侧编码器B项连接的arduino引脚
-constexpr uint8_t RIGHT_ENC_A = 18;                       // 右侧编码器A项连接的arduino引脚
-constexpr uint8_t RIGHT_ENC_B = 19;                       // 右侧编码器B项连接的arduino引脚
-
-// 让两侧车轮朝车身前进方向转时，计数都增加
-// 这两个方向系数和ESC的LEFT_ESC_DIR和RIGHT_ESC_DIR分开设置
-constexpr int LEFT_ENC_DIR = 1;                           // 左侧编码器计数方向：+1保留查表结果，-1反转符号
-constexpr int RIGHT_ENC_DIR = 1;                          // 右侧编码器计数方向：+1保留查表结果，-1反转符号
-
-// 编码器运行状态：累计计数和上次A/B状态
-volatile long leftTicks = 0;                              // 左侧编码器的累计计数
-volatile long rightTicks = 0;                             // 右侧编码器的累计计数
-volatile uint8_t prevLeftState = 0;                       //左侧编码器上次的A/B项电平组合
-volatile uint8_t prevRightState = 0;                      //右侧编码器上次的A/B项电平组合
-
-// 四倍正交解码查找表
-// 用「上次A/B状态」和「本次A/B状态」查出计数器应该+1，-1还是0不变
+// 4x quadrature decoding lookup table
+// Use the previous and current A/B states to obtain the count change: +1, -1, or 0.
 constexpr int8_t QEM_TABLE[16] = {
-   0,  1, -1,  0,     // 上次状态为00，本次状态依次为00、01、10、11时计数器的变化
-  -1,  0,  0,  1,     // 上次状态为01
-   1,  0,  0, -1,     // 上次状态为10
-   0, -1,  1,  0      // 上次状态为11
+   0,  1, -1,  0,     // Previous state 00; columns represent current states 00, 01, 10, and 11.
+  -1,  0,  0,  1,     // Previous state 01
+   1,  0,  0, -1,     // Previous state 10
+   0, -1,  1,  0      // Previous state 11
 };
 
-// ------ RPM计算 ------
-constexpr unsigned long RPM_SAMPLE_PERIOD_MS = 50;    // 20Hz RPM更新
+// ------ RPM Measurement ------
+constexpr unsigned long RPM_SAMPLE_PERIOD_MS = 50;    // RPM update period (20 Hz)
 
-unsigned long lastRpmSampleMs = 0;                    // 记录上一次测速的时刻
-long lastLeftTicks = 0;                               // 记录上一次测速时的累计计数
-long lastRightTicks = 0;                              // 记录上一次测速时的累计计数
+unsigned long lastRpmSampleMs = 0;                    // Timestamp of the previous RPM sample (ms)
+long lastLeftTicks = 0;                               // Left encoder count at the previous RPM sample
+long lastRightTicks = 0;                              // Right encoder count at the previous RPM sample
 
-float leftRpm = 0.0;                                  // 存最新算出来的RPM
-float rightRpm = 0.0;                                 // 存最新算出来的RPM
+float leftRpm = 0.0;                                  // Most recently calculated left encoder shaft speed (RPM)
+float rightRpm = 0.0;                                 // Most recently calculated right encoder shaft speed (RPM)
 
-// ------ pid数据与配置 ------
-// 放轮子的pid历史数据的结构
+// ------ PID State and Configuration ------
+// Store the PID history for one wheel.
 struct WheelPidState
 {
-  float integralRpmSec;     // 保存I项积累的误差
-  float previousRpm;        // 保存上一次参与PID计算的实测转速
-  bool hasPreviousRpm;      // 表示上一次转速是否可用
+  float integralRpmSec;     // Accumulated speed error for the integral term (RPM multiplied by seconds)
+  float previousRpm;        // Measured speed from the previous PID update (RPM)
+  bool hasPreviousRpm;      // True when a previous RPM measurement is available.
 };
 
 WheelPidState leftPid = {};
 WheelPidState rightPid = {};
 
-//pid参数
+// PID gains
 constexpr float WHEEL_KP = 0.5;     // Kp
-constexpr float WHEEL_KI = 0.0;     // Ki
+constexpr float WHEEL_KI = 0.1;     // Ki
 constexpr float WHEEL_KD = 0.0;     // Kd
 
-// 清空pid历史数据并让它改为不可用状态
+// Clear the PID history and invalidate the previous RPM measurement.
 void resetPidHistory(WheelPidState &pid)
 {
   pid.integralRpmSec = 0.0;
@@ -137,13 +108,13 @@ void resetPidHistory(WheelPidState &pid)
   pid.hasPreviousRpm = false;
 }
 
-// 编码器读取
+// Read the current A/B logic state of an encoder.
 uint8_t readEncoderState(uint8_t pinA, uint8_t pinB)
 {
   return (digitalRead(pinA) << 1) | digitalRead(pinB);
 }
 
-// 左编码器中断处理
+// Interrupt handler for the left encoder
 void updateLeftEncoder()
 {
   const uint8_t current = readEncoderState(LEFT_ENC_A, LEFT_ENC_B);
@@ -152,7 +123,7 @@ void updateLeftEncoder()
   prevLeftState = current;
 }
 
-// 右编码器中断处理
+// Interrupt handler for the right encoder
 void updateRightEncoder()
 {
   const uint8_t current = readEncoderState(RIGHT_ENC_A, RIGHT_ENC_B);
@@ -161,7 +132,7 @@ void updateRightEncoder()
   prevRightState = current;
 }
 
-// 计算并更新编码器轴的转速
+// Calculate and update both encoder shaft speeds.
 void updateWheelRpm(float dtSec)
 {
   noInterrupts();
@@ -179,9 +150,12 @@ void updateWheelRpm(float dtSec)
 
   lastLeftTicks = currentLeftTicks;
   lastRightTicks = currentRightTicks;
+
+  leftUsOut = leftRpm;
+  rightUsOut = rightRpm;
 }
 
-// 限制输入速度指令范围
+// Clamp a value to the specified range.
 float clampFloat(float val, float low, float high)
 {
   if (val < low) return low;
@@ -189,7 +163,7 @@ float clampFloat(float val, float low, float high)
   return val;
 }
 
-// 通过pid计算需要的脉宽偏移
+// Calculate the pulse width offset using feedforward and PID feedback.
 float calculateWheelPidEffortUs(WheelPidState &pid,
                                float targetRpm, float measuredRpm,
                                float dtSec, float baseEffortUs)
@@ -237,22 +211,26 @@ float calculateWheelPidEffortUs(WheelPidState &pid,
   return effortUs;
 }
 
-// 归一化指令 -> 编码器轴的目标RPM
+// Convert a normalized wheel command to a target encoder shaft speed in RPM.
 float normalizedCmdToTargetRpm(float normalizedCmd)
 {
   return normalizedCmd * MAX_ENCODER_RPM;
 }
 
-// 目标 RPM -> 相对中位的基础脉宽偏移
+// Look up the baseline pulse width offset from neutral for the target RPM.
 bool targetRpmToBaseEffortUs(float targetRpm, bool isLeftWheel,float &baseEffortUs)
 {
-  (void)targetRpm;
-  (void)isLeftWheel;
-  baseEffortUs = 0.0;
-  return false;
+  if (!isfinite(targetRpm)) return false;
+
+  const int escDir = isLeftWheel ? LEFT_ESC_DIR : RIGHT_ESC_DIR;
+  const float pulseUs =
+      EscCalibration::pulseUsFromRpm(isLeftWheel, targetRpm * escDir);
+
+  baseEffortUs = (pulseUs - PWM_NEUTRAL_US) * escDir;
+  return true;
 }
 
-// 计算一侧ESC应该收到的闭环脉宽
+// Calculate the closed-loop ESC pulse width for one wheel.
 int calculateWheelPulseUs(WheelPidState &pid, float normalizedCmd,
                           float measuredRpm, float dtSec,
                           bool isLeftWheel, int escDir)
@@ -281,7 +259,7 @@ int calculateWheelPulseUs(WheelPidState &pid, float normalizedCmd,
   return PWM_NEUTRAL_US + escOffsetUs;
 }
 
-// 把速度指令换成 ESC 脉宽
+// Convert a normalized speed command to an ESC pulse width.
 // int speedToMicroseconds(float normSpeed, int dirSign)
 // {
 //   float signedSpeed = clampFloat(normSpeed * static_cast<float>(dirSign), -1.0f, 1.0f);
@@ -293,14 +271,14 @@ int calculateWheelPulseUs(WheelPidState &pid, float normalizedCmd,
 //   return PWM_NEUTRAL_US + static_cast<int>(signedSpeed * 500.0f);
 // }
 
-// 应用中位/故障保险
+// Set both ESC outputs to neutral.
 void applyNeutralFailsafe()
 {
   leftEsc.writeMicroseconds(PWM_NEUTRAL_US);
   rightEsc.writeMicroseconds(PWM_NEUTRAL_US);
 }
 
-// 从一条完整消息里读出左右轮指令并检查它们是否合法
+// Parse and validate the left and right wheel commands in a complete frame.
 bool parseWheelCommands(const char *packet, float &leftCmd, float &rightCmd)
 {
   char *leftEnd = nullptr;
@@ -325,11 +303,11 @@ bool parseWheelCommands(const char *packet, float &leftCmd, float &rightCmd)
   return true;
 }
 
-// 把一条完整消息变成左右轮输出并校验是否合法，合法状态下点亮arduino上的led
+// Validate and store wheel commands, then release failsafe and turn on the built-in LED.
 void parsePacket(const char *packet)
 {
-  // 预期的格式： "L_speed,R_speed" (e.g., "0.500,-0.250")
-  // char *commaPtr = strchr(packet, ',');                 // 找到分隔符的位置
+  // Expected payload: "L_speed,R_speed" (e.g., "0.500,-0.250").
+  // char *commaPtr = strchr(packet, ',');                 // Find the comma separating the two values.
   // if (commaPtr == nullptr)
   // {
   //   return;
@@ -341,7 +319,7 @@ void parsePacket(const char *packet)
   float leftCmd = 0.0;
   float rightCmd = 0.0;
 
-  if (!parseWheelCommands(packet, leftCmd, rightCmd))   // 把一条完整消息变成左右轮输出并校验是否合法
+  if (!parseWheelCommands(packet, leftCmd, rightCmd))   // Ignore the frame if either wheel command is invalid.
   {
     return;
   }
@@ -363,10 +341,10 @@ void parsePacket(const char *packet)
 
   lastValidCmdMs = millis();
   failsafeEngaged = false;
-  digitalWrite(LED_BUILTIN, HIGH);                      // 点亮Arduino板载LED,表示程序接受了指令并且不在保护模式
+  digitalWrite(LED_BUILTIN, HIGH);                      // Turn on the built-in LED to indicate that a valid command was accepted and failsafe is inactive.
 }
 
-// 把串口监视器里散着到达的字符拼成消息
+// Assemble incoming serial bytes into complete command frames.
 void readSerialStream()
 {
   while (Serial.available() > 0)
@@ -389,7 +367,7 @@ void readSerialStream()
         rxBuffer[rxIndex++] = c;
       } else
       {
-        // 缓冲区溢出保护：丢弃格式错误的帧
+        // Discard the frame if it contains a null byte or exceeds the receive buffer capacity.
         inFrame = false;
         rxIndex = 0;
       }
@@ -399,21 +377,21 @@ void readSerialStream()
 
 void setup()
 {
-  // 初始化板载led
+  // Initialize the built-in LED.
   pinMode(LED_BUILTIN, OUTPUT);
   digitalWrite(LED_BUILTIN, LOW);
 
-  // 初始化编码器输入
+  // Configure the encoder pins as inputs.
   pinMode(LEFT_ENC_A, INPUT);
   pinMode(LEFT_ENC_B, INPUT);
   pinMode(RIGHT_ENC_A, INPUT);
   pinMode(RIGHT_ENC_B, INPUT);
 
-  // 先记录实际的初始状态，再开启中断，这样第一次变化也有正确的旧状态可比较
+  // Read the initial A/B states before enabling interrupts so the first transition has a valid previous state.
   prevLeftState = readEncoderState(LEFT_ENC_A, LEFT_ENC_B);
   prevRightState = readEncoderState(RIGHT_ENC_A, RIGHT_ENC_B);
 
-  // 初始化编码器中断
+  // Enable interrupts on both channels of each encoder.
   attachInterrupt(digitalPinToInterrupt(LEFT_ENC_A), updateLeftEncoder, CHANGE);
   attachInterrupt(digitalPinToInterrupt(LEFT_ENC_B), updateLeftEncoder, CHANGE);
   attachInterrupt(digitalPinToInterrupt(RIGHT_ENC_A), updateRightEncoder, CHANGE);
@@ -421,22 +399,22 @@ void setup()
 
   Serial.begin(SERIAL_BAUD);
 
-  //把 leftEsc、rightEsc 分别绑定到 D9、D10，并设置允许的脉宽范围
+  // Attach the left and right ESCs to D9 and D10, respectively, and set their pulse width limits.
   leftEsc.attach(LEFT_ESC_PIN, PWM_MIN_US, PWM_MAX_US);
   rightEsc.attach(RIGHT_ESC_PIN, PWM_MIN_US, PWM_MAX_US);
 
-  // 在启动时通过保持中位状态施加1500微秒脉冲来控制Arm Mtronics电调
+  // Hold both ESCs at the 1500 us neutral pulse during startup to arm them.
   applyNeutralFailsafe();
   delay(ESC_ARM_DELAY_MS);
 
-  // 记一份测速起始的计数和时间
+  // Save the starting encoder counts and timestamp for RPM measurement.
   noInterrupts();
   lastLeftTicks = leftTicks;
   lastRightTicks = rightTicks;
   interrupts();
   lastRpmSampleMs = millis();
 
-  // 记录loop什么时候开始，让数据的接收和发送校验有可靠对比
+  // Initialize the serial timeout and telemetry timestamps before entering loop().
   lastValidCmdMs = millis();
   lastTelemetryMs = millis();
 }
@@ -447,7 +425,7 @@ void loop()
 
   unsigned long now = millis();
 
-  // 微控制器级<250毫秒串行超时故障安全机制
+  // Return both ESCs to neutral when the configured serial command timeout expires.
   if ((now - lastValidCmdMs) > FAILSAFE_TIMEOUT_MS)
   {
     if (!failsafeEngaged)
@@ -462,7 +440,7 @@ void loop()
     }
   }
 
-  // 以20Hz的频率计算rpm和通过pid计算需要的脉宽偏移
+  // Update encoder RPM and calculate the PID pulse width offsets at 20 Hz.
   const unsigned long elapsedMs = now - lastRpmSampleMs;
 
   if (elapsedMs >= RPM_SAMPLE_PERIOD_MS)
@@ -484,7 +462,7 @@ void loop()
     }
   }
 
-  // 以25Hz的频率将结构化遥测数据流回传至arduino_bridge_node
+  // Send structured telemetry to arduino_bridge_node at 25 Hz.
   if ((now - lastTelemetryMs) >= TELEMETRY_PERIOD_MS)
   {
     lastTelemetryMs = now;
@@ -497,6 +475,10 @@ void loop()
     Serial.print(lCopy);
     Serial.print(',');
     Serial.print(rCopy);
+    Serial.print(',');
+    Serial.print(leftUsOut);        // debug to read rpm
+    Serial.print(',');
+    Serial.print(rightUsOut);       // debug to read rpm
     Serial.println(",0.00>");
   }
 }
