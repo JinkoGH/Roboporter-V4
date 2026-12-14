@@ -1,93 +1,53 @@
-Vscode and github fails to render mermiad graph properly. Use https://mermaid.live/edit
+Vscode and github fails to render mermaid graph properly. Use https://mermaid.live/edit
+
+Abstracted computation graph — primary data flows only. Node-level and topic-level detail lives in the tables in `docs/New System Architecture.md`.
+
+**Legend:** solid arrows = command / data flow · dashed arrows = telemetry & monitoring · thick arrows = physical hardware links
 
 ```mermaid
 ---
-title: Hardware-Bounded ROS 2 Computation Graph
+title: Computation Graph
 ---
-flowchart TB
+flowchart LR
     subgraph PC ["Operator PC (Remote Base Station)"]
-        subgraph Services ["ROS 2 Service Interfaces"]
-            srv_toggle_scan(["/toggle_scan"])
-            srv_reset_failsafe(["/reset_failsafe"])
-            srv_op_mode(["/set_operation_mode"])
-            srv_reset_odom(["/reset_odometry"])
-            srv_calibrate(["/calibrate_encoders"])
-        end
-        subgraph PC_Nodes ["User Nodes & UI"]
-            joy_node["joy_node"]
-            teleop_node["teleop_twist_joy_node"]
-            foxglove_studio["Foxglove Studio (Diagnostic UI)"]
-        end
+        gamepad["8BitDo Gamepad"]
+        teleop["Teleop Processing"]
+        foxglove_ui["Foxglove Studio (Monitoring UI)"]
     end
 
-    subgraph Robot ["Onboard Robot Physical System"]
-        subgraph RPi ["Raspberry Pi 4B (ROS 2 Host System)"]
-            subgraph DriverLayer ["Sensor Driver Layer"]
-                rplidar_node["rplidar_node"]
-                ultrasonic_node["ultrasonic_driver_node"]
-            end
-
-            subgraph SafetyLayer ["Safety & Arbitration Layer"]
-                watchdog_node["watchdog_node"]
-                cmd_vel_mux["cmd_vel_mux"]
-            end
-
-            subgraph BridgeLayer ["Microcontroller Bridge Layer"]
-                arduino_bridge["arduino_bridge_node"]
-            end
-
-            subgraph TelemetryLayer ["Telemetry Gateway"]
-                foxglove_bridge["foxglove_bridge"]
-            end
-        end
-
-        subgraph Control ["Control Subsystem & Hardware"]
-            subgraph MCU ["Arduino Mega 2560 R3"]
-                embedded_loop["embedded_control_loop"]
-            end
-
-            subgraph Hardware ["Drive & Feedback Hardware"]
-                escs["Mtronics Viper Marine 15A ESCs"]
-                encoders["HEDS-5500 Encoders"]
-            end
-        end
+    subgraph RPi ["Raspberry Pi 4B (ROS 2 Host)"]
+        safety["Safety & Arbitration Layer<br/>(watchdog + mux)"]
+        bridge["Arduino Bridge"]
+        gateway["Telemetry Gateway<br/>(foxglove_bridge)"]
+        sensors["Sensor Drivers<br/>(LiDAR + Ultrasonic)"]
     end
 
-    %% Internal Operator PC Topic
-    joy_node -->|"/joy [sensor_msgs/Joy]"| teleop_node
+    subgraph HW ["Drive Hardware"]
+        mega["Arduino Mega 2560 R3<br/>(firmware control loop)"]
+        escs["Mtronics ESCs & Motors"]
+        encoders["AMT102-V Encoders"]
+    end
 
-    %% Network Boundary (Wi-Fi DDS)
-    teleop_node -.->|"/teleop_cmd_vel<br>(Wi-Fi DDS)"| cmd_vel_mux
+    %% Primary command flow
+    gamepad -->|"gamepad input"| teleop
+    teleop ==>|"teleop commands (Wi-Fi)"| safety
+    safety ==>|"arbitrated cmd_vel"| bridge
+    bridge ==>|"framed serial commands<br/>@ 115200 / 25 Hz"| mega
+    mega ==>|"PWM signals"| escs
 
-    %% Safety Layer Topics & Services
-    watchdog_node -->|"/failsafe_cmd_vel"| cmd_vel_mux
-    watchdog_node -->|"/sys_health"| TelemetryLayer
-    srv_reset_failsafe -.->|"Service Request"| watchdog_node
-    srv_op_mode -.->|"Service Request"| cmd_vel_mux
+    %% Feedback flow
+    encoders ==>|"quadrature ticks"| mega
+    mega -.->|"telemetry (ticks, voltage)"| bridge
+    bridge -.->|"/battery_status"| safety
+    bridge -.->|"/odom"| gateway
 
-    %% Arbitrated Command Stream
-    cmd_vel_mux -->|"/cmd_vel"| BridgeLayer
+    %% Telemetry flow to operator
+    gateway -.->|"WebSocket stream (Wi-Fi)"| foxglove_ui
 
-    %% Sensor Driver Streams & Services
-    rplidar_node -->|"/scan"| TelemetryLayer
-    ultrasonic_node -->|"/ultrasonic/ranges"| watchdog_node
-    srv_toggle_scan -.->|"Service Request"| rplidar_node
+    %% Planned sensor flows
+    sensors -.->|"/scan, ranges"| gateway
 
-    %% Microcontroller Bridge Streams & Services
-    BridgeLayer -->|"/odom"| TelemetryLayer
-    BridgeLayer -->|"/battery_status"| watchdog_node
-    srv_reset_odom -.->|"Service Request"| BridgeLayer
-    srv_calibrate -.->|"Service Request"| BridgeLayer
-
-    %% Telemetry WebSocket Stream (Wi-Fi)
-    TelemetryLayer -.->|"WebSocket Stream<br>ws://<rpi_ip>:8765 (Wi-Fi)"| foxglove_studio
-
-    %% Hardware & Serial Interfacing
-    BridgeLayer ==>|"USB Serial UART (/dev/ttyACM1)"| embedded_loop
-    embedded_loop ==>|"Dual PWM Signals"| escs
-    encoders ==>|"Pulse Ticks (ISRs)"| embedded_loop
-
-    %% Styling for Services
-    classDef serviceNode fill:#e1f5fe,stroke:#0288d1,stroke-width:1px;
-    class srv_reset_failsafe,srv_op_mode,srv_toggle_scan,srv_reset_odom,srv_calibrate serviceNode;
+    %% Styling
+    classDef planned fill:#ffffff,stroke:#9e9e9e,stroke-dasharray: 4 4;
+    class sensors planned;
 ```

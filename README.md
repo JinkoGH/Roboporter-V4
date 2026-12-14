@@ -10,7 +10,7 @@ Welcome to the central software repository for the **Roboporter Project (2026/20
 
 --- 
 
-## Predecessor projects
+## Predecessor Projects
 
 Roboporter V4 builds upon the mechanical chassis and hardware baseline developed across three prior University of Sheffield group projects:
 - **Roboporter V1 (2013–2014):** [Project Report Code](docs/predecessor%20projects/Roboporter%20report%202014%20code.pdf)
@@ -19,85 +19,22 @@ Roboporter V4 builds upon the mechanical chassis and hardware baseline developed
 
 ---
 
+## Development Documents
+- [System Architecture](docs/System%20Architecture.md)
+- [Phase 1 Remote Control Setup](docs/Phase%201%20Remote%20Control%20Setup.md)
+
+---
+
 ## Table of Contents
-1. [System Architecture](#system-architecture)
-   - [ROS 2 Software Component & Topic Mapping](#ros-2-software-component--topic-mapping)
-   - [Hardware Component to ROS 2 Software Mapping](#hardware-component-to-ros-2-software-mapping)
-   - [Hardware-Bounded ROS 2 Computation Graph](#1-hardware-bounded-ros-2-computation-graph)
-   - [Layered Software Abstraction Diagram](#2-layered-software-abstraction-diagram)
-2. [Repository Directory Structure](#repository-directory-structure)
-3. [Safety & Failsafe Logic](#safety--failsafe-logic)
-4. [Getting Started & Installation](#getting-started--installation)
+1. [Repository Directory Structure](#repository-directory-structure)
+2. [Safety & Failsafe Logic](#safety--failsafe-logic)
+3. [Getting Started & Installation](#getting-started--installation)
    - [Prerequisites](#prerequisites)
    - [Operator Base Station Setup](#operator-base-station-setup)
    - [Onboard Raspberry Pi 4B Setup](#onboard-raspberry-pi-4b-setup)
-5. [Building & Running the System](#building--running-the-system)
-6. [Gazebo Digital Twin & Phase 2 Groundwork](#gazebo-digital-twin--phase-2-groundwork)
-7. [License](#license)
-
----
-
-## System Architecture
-
-### ROS 2 Software Component & Topic Mapping
-
-Communication within the Roboporter framework is divided across continuous high-frequency data streams (**Topics**) and deterministic two-way state configuration transactions (**Services**).
-
-- **Topics (Publish/Subscribe):** Designed for continuous, asynchronous streams (telemetry, velocity loops, sensor feeds).
-- **Services (Request/Response):** Designed for quick, two-way state changes or resets.
-- **Official Driver Nodes:** `joy_node`, `rplidar_node`, `foxglove_bridge`.
-- **Custom Project Nodes:** `watchdog_node`, `cmd_vel_mux`, `arduino_bridge_node`, `ultrasonic_driver_node`.
-
-| **Subsystem / Layer**                  | **ROS 2 Node Name**                 | **Subscribed Topics / Inputs / Service Requests**  | **Communication Type**           | **Published Topics / Outputs / Service Responses**                  | **Message Type / Protocol**                     |
-| -------------------------------------- | ----------------------------------- | -------------------------------------------------- | -------------------------------- | ------------------------------------------------------------------- | ----------------------------------------------- |
-| **Operator PC (Remote Station)**       | `joy_node`                          | Hardware USB / 2.4GHz RF Gamepad                   | Topic (Publisher)                | `/joy`                                                              | `sensor_msgs/msg/Joy`                           |
-|                                        | `teleop_twist_joy_node`             | `/joy`                                             | Topic (Subscriber / Publisher)   | `/teleop_cmd_vel`                                                   | `geometry_msgs/msg/Twist`                       |
-|                                        | `Foxglove Studio` _(Diagnostic UI)_ | WebSocket Stream (`ws://<rpi_ip>:8765`)            | Telemetry Client                 | Remote monitoring display & dashboard                               | WebSocket / TCP (Wi-Fi)                         |
-| **RPi 4B: Safety & Arbitration Layer** | `watchdog_node`                     | Comms Heartbeat, `/battery_status`                 | Topic (Subscriber / Publisher)   | `/failsafe_cmd_vel`, `/sys_health`                                  | `geometry_msgs/msg/Twist`, `std_msgs/msg/Bool`  |
-|                                        | `watchdog_node`                     | `/reset_failsafe` _(Request)_                      | Service (Server)                 | Clear active software halt & reset safety state _(Response)_        | `std_srvs/srv/Trigger`                          |
-|                                        | `cmd_vel_mux` _(Multiplexer)_       | `/teleop_cmd_vel`, `/failsafe_cmd_vel`             | Topic (Subscriber / Publisher)   | `/cmd_vel`                                                          | `geometry_msgs/msg/Twist`                       |
-|                                        | `cmd_vel_mux` _(Multiplexer)_       | `/set_operation_mode` _(Request)_                  | Service (Server)                 | Toggle channel (Manual vs Failsafe override) _(Response)_           | `std_srvs/srv/SetBool`                          |
-| **RPi 4B: Sensor Driver Layer**        | `rplidar_node`                      | Hardware USB UART (`/dev/ttyUSB0`)                 | Topic (Publisher)                | `/scan`                                                             | `sensor_msgs/msg/LaserScan`                     |
-|                                        | `rplidar_node`                      | `/toggle_scan` _(Request)_                         | Service (Server)                 | Enable / disable LiDAR motor power _(Response)_                     | `std_srvs/srv/SetBool`                          |
-|                                        | `ultrasonic_driver_node`            | GPIO / USB Serial (`/dev/ttyACM0`)                 | Topic (Publisher)                | `/ultrasonic/ranges`                                                | `sensor_msgs/msg/Range`                         |
-| **RPi 4B: Microcontroller Bridge**     | `arduino_bridge_node`               | `/cmd_vel` (from Mux), USB Serial (`/dev/ttyACM1`) | Topic (Subscriber / Publisher)   | `/odom`, `/battery_status`                                          | `nav_msgs/msg/Odometry`, `std_msgs/msg/Float32` |
-|                                        | `arduino_bridge_node`               | `/reset_odometry` _(Request)_                      | Service (Server)                 | Reset stored encoder counts & zero $(x,y,\theta)$ pose _(Response)_ | `std_srvs/srv/Trigger`                          |
-|                                        | `arduino_bridge_node`               | `/calibrate_encoders` _(Request)_                  | Service (Server)                 | Encoder calibration _(NOT IMPLEMENTED — stub; calibration flow lives on the firmware branch)_ _(Response)_ | `std_srvs/srv/SetBool`                          |
-| **RPi 4B: Telemetry Gateway Layer**    | `foxglove_bridge`                   | `/scan`, `/odom`, `/tf`, `/sys_health`             | Topic (Subscriber) / WS Server   | Encapsulated WebSocket Stream                                       | `ros-lyrical-foxglove-bridge` (TCP Port 8765)    |
-| **Arduino Mega 2560 R3 Firmware**      | `embedded_control_loop`             | Serial commands (`cmd_vel`), AMT102-V Encoders    | Hardware Control / Serial Bridge | Dual PWM outputs to Mtronics ESCs                                   | 5V servo-style PWM pulses (`Servo.writeMicroseconds`) |
-
----
-
-### Hardware Component to ROS 2 Software Mapping
-
-| **Physical Hardware Component**             | **Subsystem Role**                                             | **Target Execution Platform** | **ROS 2 Node Name**                                            | **Topic / Service Interface Name**                                                                                            | **Message / Service Type / Protocol**                                                                                                                           |
-| ------------------------------------------- | -------------------------------------------------------------- | ----------------------------- | -------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **8BitDo Ultimate / Gamepad**               | Manual Operator Input                                          | Operator Base Station PC      | `joy_node`                                                     | `/joy`                                                                                                                        | `sensor_msgs/msg/Joy`<br>(USB HID / 2.4GHz RF)                                                                                                                  |
-| **Operator Laptop / Base Station**          | Teleop Command Processing & UI Monitoring                      | Operator Base Station PC      | `teleop_twist_joy_node`<br><br>`Foxglove Studio`               | `/teleop_cmd_vel`<br><br>`ws://<rpi_ip>:8765`                                                                                 | `geometry_msgs/msg/Twist`<br>WebSocket / TCP (Wi-Fi)                                                                                                            |
-| **Raspberry Pi 4B**                         | Onboard High-Level Host, Safety Controller & Telemetry Gateway | Raspberry Pi 4B               | `watchdog_node`<br><br>`cmd_vel_mux`<br><br>`foxglove_bridge`  | `/failsafe_cmd_vel`, `/reset_failsafe`<br><br>`/cmd_vel`, `/set_operation_mode`<br><br>`/scan`, `/odom`, `/tf`, `/sys_health` | `geometry_msgs/msg/Twist`, `std_srvs/srv/Trigger`<br><br>`geometry_msgs/msg/Twist`, `std_srvs/srv/SetBool`<br><br>`ros-lyrical-foxglove-bridge` (TCP Port 8765) |
-| **Slamtec RPLiDAR A1M8**                    | 2D Laser Distance & Obstacle Scanning                          | Raspberry Pi 4B               | `rplidar_node`                                                 | `/scan`<br><br>`/toggle_scan`                                                                                                 | `sensor_msgs/msg/LaserScan`<br><br>(USB UART `/dev/ttyUSB0`)<br><br>`std_srvs/srv/SetBool`                                                                      |
-| **HC-SR04 Ultrasonic Sensors**              | Short-Range Obstacle Detection                                 | Raspberry Pi 4B               | `ultrasonic_driver_node`                                       | `/ultrasonic/ranges`                                                                                                          | `sensor_msgs/msg/Range`<br><br>(GPIO / USB Serial `/dev/ttyACM0`)                                                                                               |
-| **Arduino Mega 2560 R3**                    | Low-Level Motor Control & Encoder Gateway                      | Arduino Mega 2560 R3          | `arduino_bridge_node`<br><br>  <br><br>`embedded_control_loop` | `/odom`, `/battery_status`, `/reset_odometry`<br><br>Direct Hardware Pins                                                     | `nav_msgs/msg/Odometry`, `std_srvs/srv/Trigger`<br><br>  <br>(USB Serial `/dev/ttyACM1`)<br><br>Dual PWM Outputs & Interrupt Service Routines (ISRs)            |
-| **AMT102-V Optical Encoders**              | Wheel Speed & Pulse Feedback                                   | Arduino Mega 2560 R3          | N/A (Read by firmware)                                         | Hardware Quadrature Channels A/B                                                                                              | 5V TTL Quadrature Pulse Ticks                                                                                                                                   |
-| **Mtronics Viper Marine 15A ESCs & Motors** | Drive Actuation & Wheel Motion                                 | Roboporter Drive Chassis      | N/A (Driven by MCU signals)                                    | Motor Signal Wires (Left/Right)                                                                                               | 5V PWM Signals / Servo Control Pulses                                                                                                                           |
-
----
-
-### 1. Hardware-Bounded ROS 2 Computation Graph
-
-![Hardware-Bounded ROS 2 Computation Graph](docs/images/simplified-computation-diagram.png)
-
----
-
-### 2. Layered Software Abstraction Diagram (needs updating)
-
-**Legend:**
-- **Solid lines (`-->`)**: Continuous ROS 2 Topics (high-frequency data streams)
-- **Dashed lines (`-.->`)**: On-demand ROS 2 Service calls (request/response commands)[
-- **Thick lines (`==>`)**: Physical hardware buses (USB cables, GPIO, PWM, and encoder wires)
-- **`(Wi-Fi)` tag**: Communication crossing the wireless network between PC and Robot
-
-![Layered Software Abstraction Diagram](docs/images/Layered-Software-Abstraction.svg)
+4. [Building & Running the System](#building--running-the-system)
+5. [Gazebo Digital Twin & Phase 2 Groundwork](#gazebo-digital-twin--phase-2-groundwork)
+6. [License](#license)
 
 ---
 
@@ -160,10 +97,31 @@ A physical emergency stop button wired into the 12V supply path hard-cuts power 
 
 ### 2. Software Watchdog (`watchdog_node`)
 The `watchdog_node` runs as a high-priority supervisor process on the Raspberry Pi:
-- **Loss of Communication:** Monitors the arrival frequency of incoming teleoperation heartbeats (`/teleop_cmd_vel`). If latency exceeds **250 ms** or connection drops entirely, the watchdog overrides movement by continuously publishing zero-velocity vectors to `/failsafe_cmd_vel`.
-- **Sensor Failure:** *(Planned — not yet implemented)* Will monitor operational heartbeat streams from `rplidar_node` and `ultrasonic_driver_node` once those drivers land.
-- **Low Battery Warning:** Monitors `/battery_status`. If system voltage drops below threshold, software halts motion and flags an error to `/sys_health`. *(Currently disabled — `enable_battery_check: false` until the voltage divider is wired; firmware telemetry reports `0.00` V.)*
+- **Fail-Safe Start State:** The watchdog boots into an active failsafe (halted) state and remains halted until the first valid command frame arrives, proving the command link is alive before any motion is permitted.
+- **Loss of Communication:** Monitors incoming command heartbeats from **either** `/teleop_cmd_vel` or `/nav_cmd_vel` (so autonomous Phase 2 driving does not falsely trip the timeout). If no command arrives within **250 ms** (`comms_timeout_sec`), the watchdog continuously publishes zero-velocity vectors to `/failsafe_cmd_vel`.
+- **Recovery Hysteresis:** Once communication resumes, the heartbeat must stay continuously fresh for **1.0 s** (`clear_debounce_sec`) before the timeout latch auto-clears (`auto_clear_comms_timeout: true`), preventing halt/drive chatter on a flaky Wi-Fi link.
+- **Sensor Failure:** *(Planned - not yet implemented)* Will monitor operational heartbeat streams from `rplidar_node` and `ultrasonic_driver_node` once those drivers land (currently no sensor driver code exists in `src/`).
+- **Low Battery Warning:** Monitors `/battery_status`. If system voltage drops below **10.5 V** (`min_battery_voltage`), software halts motion and flags an error to `/sys_health`. Readings at or below 0.1 V are ignored as "unconnected". *(Currently disabled — `enable_battery_check: false` until the voltage divider is wired; firmware telemetry reports `0.00` V.)*
 - **Manual Failsafe Reset:** Active failsafe states can be cleared by calling the `/reset_failsafe` service (`std_srvs/srv/Trigger`).
+- **Health Telemetry:** Publishes `/sys_health` (`std_msgs/msg/Bool`, `true` = healthy) at 25 Hz so Foxglove can display live watchdog status.
+
+### 3. Command Arbitration (`cmd_vel_mux`)
+The `cmd_vel_mux` node is the single gatekeeper writing to `/cmd_vel`, enforcing strict priority arbitration between command sources:
+1. `/failsafe_cmd_vel` — **Priority 1 (highest):** watchdog zero-velocity halt.
+2. `/teleop_cmd_vel` — **Priority 2:** manual operator gamepad commands.
+3. `/nav_cmd_vel` — **Priority 3:** autonomous Nav2 commands.
+
+Safety behaviours:
+- **Stale Channel Expiry:** Any input channel older than **250 ms** (`source_timeout_sec`) is ignored; if all channels are stale, the mux publishes a safe zero-velocity `Twist` so motors never coast on an outdated command.
+- **Operator Lockout:** The `/set_operation_mode` service (`std_srvs/srv/SetBool`) forces a software lockout (`false`) that outputs zero velocity regardless of any input channel.
+- **Best-Effort QoS:** The entire command chain (`/teleop_cmd_vel`, `/failsafe_cmd_vel`, `/nav_cmd_vel`, `/cmd_vel`) uses best-effort QoS so stale commands are never queued and replayed to a lagging subscriber.
+- **Diagnostics:** Publishes a `DiagnosticArray` on `/diagnostics` at 25 Hz reporting the active source, lockout state, per-channel freshness, and output linear velocity for Foxglove monitoring.
+
+### 4. Firmware-Level Failsafe (`arduino_mega_control.ino`)
+The Arduino Mega firmware enforces its own independent safety layer beneath the ROS 2 stack:
+- **Serial Command Failsafe:** If no valid `<L_speed,R_speed>` frame arrives within **250 ms**, the firmware drives both ESCs to neutral (1500 µs) regardless of the last commanded speed.
+- **ESC Arming Delay:** On boot, the firmware holds a neutral 1500 µs pulse for **2.5 s** before accepting drive commands, matching Mtronics Viper Marine 15A arming requirements.
+- **Deadband Protection:** Commands within ±0.01 of zero map to neutral to prevent ESC crawl.
 
 ---
 
