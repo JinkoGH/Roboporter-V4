@@ -4,8 +4,8 @@
       "followTf": "laser_frame",
       "followMode": "follow-pose",
       "cameraState": {
-        "perspective": false,
-        "distance": 12,
+        "perspective": true,
+        "distance": 6,
         "phi": 0,
         "thetaOffset": 0,
         "target": [
@@ -34,12 +34,61 @@
         }
       }
     },
-    "RawMessages!health": {
+    "Statistic!health": {
       "topicPath": "/sys_health",
-      "diffEnabled": false,
-      "diffMethod": "custom",
-      "diffTopicPath": "",
-      "showFullMessageForDiff": false
+      "valueField": "data",
+      "backgroundColor": "#1c2128",
+      "textColor": "#e6edf3",
+      "fontSize": 24,
+      "showLabel": true,
+      "labelText": "System health",
+      "colorize": true,
+      "colorRules": [
+        {
+          "path": "data",
+          "comparator": "==",
+          "value": true,
+          "color": "#3fb950"
+        },
+        {
+          "path": "data",
+          "comparator": "==",
+          "value": false,
+          "color": "#f85149"
+        }
+      ]
+    },
+    "Indicator!drive_status": {
+      "topicPath": "/sys_health",
+      "valueField": "data",
+      "backgroundColor": "#1c2128",
+      "textColor": "#e6edf3",
+      "fontSize": 20,
+      "showLabel": true,
+      "labelText": "Drive status",
+      "colorize": true,
+      "colorRules": [
+        {
+          "path": "data",
+          "comparator": "==",
+          "value": true,
+          "color": "#3fb950"
+        },
+        {
+          "path": "data",
+          "comparator": "==",
+          "value": false,
+          "color": "#f85149"
+        }
+      ]
+    },
+    "Diagnostic!mux": {
+      "topicPath": "/diagnostics",
+      "backgroundColor": "#1c2128",
+      "showNameColumn": true,
+      "showMessageColumn": true,
+      "showLevelColumn": true,
+      "showKeyValueColumn": true
     },
     "Plot!battery": {
       "paths": [
@@ -50,6 +99,15 @@
           "enabled": true,
           "showLine": true,
           "timestampMethod": "receiveTime"
+        },
+        {
+          "value": "/battery_status.data",
+          "label": "Low-voltage threshold (10.5 V)",
+          "color": "#f85149",
+          "enabled": true,
+          "showLine": true,
+          "timestampMethod": "receiveTime",
+          "constantValue": 10.5
         }
       ],
       "xAxisVal": "timestamp",
@@ -94,6 +152,14 @@
           "enabled": true,
           "showLine": true,
           "timestampMethod": "receiveTime"
+        },
+        {
+          "value": "/teleop_cmd_vel.linear.x",
+          "label": "Teleop forward speed (m/s)",
+          "color": "#a371f7",
+          "enabled": true,
+          "showLine": true,
+          "timestampMethod": "receiveTime"
         }
       ],
       "xAxisVal": "timestamp",
@@ -120,6 +186,14 @@
           "enabled": true,
           "showLine": true,
           "timestampMethod": "receiveTime"
+        },
+        {
+          "value": "/teleop_cmd_vel.angular.z",
+          "label": "Teleop yaw rate (rad/s)",
+          "color": "#a371f7",
+          "enabled": true,
+          "showLine": true,
+          "timestampMethod": "receiveTime"
         }
       ],
       "xAxisVal": "timestamp",
@@ -138,15 +212,20 @@
   },
   "layout": {
     "direction": "column",
-    "splitPercentage": 65,
+    "splitPercentage": 75,
     "first": {
       "direction": "row",
       "splitPercentage": 64,
       "first": "3D!lidar",
       "second": {
         "direction": "column",
-        "splitPercentage": 30,
-        "first": "RawMessages!health",
+        "splitPercentage": 25,
+        "first": {
+          "direction": "row",
+          "splitPercentage": 50,
+          "first": "Statistic!health",
+          "second": "Indicator!drive_status"
+        },
         "second": {
           "direction": "column",
           "splitPercentage": 50,
@@ -156,10 +235,15 @@
       }
     },
     "second": {
-      "direction": "row",
-      "splitPercentage": 50,
-      "first": "Plot!linear",
-      "second": "Plot!angular"
+      "direction": "column",
+      "splitPercentage": 70,
+      "first": {
+        "direction": "row",
+        "splitPercentage": 50,
+        "first": "Plot!linear",
+        "second": "Plot!angular"
+      },
+      "second": "Diagnostic!mux"
     }
   }
 }

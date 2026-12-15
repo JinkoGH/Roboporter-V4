@@ -18,9 +18,9 @@ teleop_twist_joy_node:
       x: 0.40                 # Max x m/s when RB is held
 
     scale_angular:
-      yaw: 0.50               # Max yaw rad/s angular velocity on bench
+      yaw: -0.50               # Max yaw rad/s angular velocity on bench
     scale_angular_turbo:
-      yaw: 0.80               # Max yaw rad/s when RB is held
+      yaw: -0.80               # Max yaw rad/s when RB is held
 
     # Ignore analog stick resting jitter around 0.0
     axis_deadzone: 0.08
