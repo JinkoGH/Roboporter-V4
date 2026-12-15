@@ -202,6 +202,32 @@
       "showLegend": true,
       "legendDisplay": "floating",
       "isSynced": true
+    },
+    "Plot!wheel_speed": {
+      "paths": [
+        {
+          "value": "/wheel_speed/left_rpm.data",
+          "label": "Left wheel RPM",
+          "color": "#4ebfc5",
+          "enabled": true,
+          "showLine": true,
+          "timestampMethod": "receiveTime"
+        },
+        {
+          "value": "/wheel_speed/right_rpm.data",
+          "label": "Right wheel RPM",
+          "color": "#efa65a",
+          "enabled": true,
+          "showLine": true,
+          "timestampMethod": "receiveTime"
+        }
+      ],
+      "xAxisVal": "timestamp",
+      "showXAxisLabels": true,
+      "showYAxisLabels": true,
+      "showLegend": true,
+      "legendDisplay": "floating",
+      "isSynced": true
     }
   },
   "globalVariables": {},
@@ -239,9 +265,14 @@
       "splitPercentage": 70,
       "first": {
         "direction": "row",
-        "splitPercentage": 50,
-        "first": "Plot!linear",
-        "second": "Plot!angular"
+        "splitPercentage": 66,
+        "first": {
+          "direction": "row",
+          "splitPercentage": 50,
+          "first": "Plot!linear",
+          "second": "Plot!angular"
+        },
+        "second": "Plot!wheel_speed"
       },
       "second": "Diagnostic!mux"
     }

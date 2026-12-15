@@ -7,11 +7,13 @@ Acts as the translation layer between high-level ROS 2 velocity commands and the
   2. Converts body-frame linear (vx) and angular (wz) velocities into normalized
       differential-drive left/right motor commands in the range [-1.0, 1.0].
   3. Transmits framed ASCII packets `<L_speed,R_speed>\n` at 25 Hz (115200 baud).
-  4. Reads incoming `<L_ticks,R_ticks,battery_v>` telemetry frames and publishes
-      `/odom` and `/battery_status`.
+  4. Reads incoming `<L_ticks,R_ticks,L_rpm,R_rpm,battery_v>` telemetry frames and
+      publishes `/odom`, `/wheel_speed/left_rpm` and `/wheel_speed/right_rpm`
+      (signed encoder shaft speeds in RPM, positive = forward). The battery field
+      is a firmware placeholder and is not published yet.
 
 Matching firmware: firmware/arduino_mega_control/arduino_mega_control.ino
- (prints `<READY>` after ESC arming, then `<L,R,V>` telemetry every 40 ms).
+ (prints `<READY>` after ESC arming, then `<L_ticks,R_ticks,L_rpm,R_rpm,V>` every 40 ms).
 
 IMPORTANT - "talk only while the Arduino is talking" handshake
 --------------------------------------------------------------
@@ -33,6 +35,7 @@ Compatibility notes (ROS 2 Lyrical / Python 3.14):
 """
 
 import glob
+import math
 import os
 
 import rclpy
@@ -108,15 +111,15 @@ class ArduinoBridgeNode(Node):
         def num():
             return ParameterDescriptor(dynamic_typing=True)   # fresh object per parameter
 
-        self.declare_parameter('serial_port', '/dev/ttyACM1')          # Arduino port (or a /dev/serial/by-id path)
-        self.declare_parameter('auto_detect_port', True)               # Fall back to first Arduino if serial_port missing
-        self.declare_parameter('baud_rate', 115200, num())               # Must match Serial.begin(115200) in firmware
-        self.declare_parameter('tx_rate_hz', 25.0, num())                # Serial packet transmit frequency (40 ms period)
-        self.declare_parameter('wheel_separation_m', 0.45, num())        # Track width W between left & right wheels (m)
-        self.declare_parameter('max_linear_speed_mps', 0.50, num())      # Speed corresponding to full +/-1.0 motor command
-        self.declare_parameter('cmd_timeout_sec', 0.25, num())           # Send zero if /cmd_vel stalls for this long
-        self.declare_parameter('link_timeout_sec', 0.5, num())           # Stop TX if no frames from Arduino for this long
-        self.declare_parameter('reconnect_period_sec', 1.0, num())       # How often to retry opening the port
+        self.declare_parameter('serial_port', '/dev/ttyACM1')           # Arduino port (or a /dev/serial/by-id path)
+        self.declare_parameter('auto_detect_port', True)                # Fall back to first Arduino if serial_port missing
+        self.declare_parameter('baud_rate', 115200, num())              # Must match Serial.begin(115200) in firmware
+        self.declare_parameter('tx_rate_hz', 25.0, num())               # Serial packet transmit frequency (40 ms period)
+        self.declare_parameter('wheel_separation_m', 0.35, num())       # Track width W between left & right wheels (m)
+        self.declare_parameter('max_linear_speed_mps', 0.50, num())     # Speed corresponding to full +/-1.0 motor command (m/s)
+        self.declare_parameter('cmd_timeout_sec', 0.25, num())          # Send zero if /cmd_vel stalls for this long
+        self.declare_parameter('link_timeout_sec', 0.5, num())          # Stop TX if no frames from Arduino for this long
+        self.declare_parameter('reconnect_period_sec', 1.0, num())      # How often to retry opening the port
 
         # 2. Internal State Variables
         self.port_param = str(self.get_parameter('serial_port').value)
@@ -160,6 +163,9 @@ class ArduinoBridgeNode(Node):
         self.create_subscription(Twist, '/cmd_vel', self._cmd_cb, CMD_QOS)
         self.odom_pub = self.create_publisher(Odometry, '/odom', 10)
         self.batt_pub = self.create_publisher(Float32, '/battery_status', 10)
+        # Signed encoder shaft speeds (RPM, positive = forward), straight from firmware.
+        self.left_rpm_pub = self.create_publisher(Float32, '/wheel_speed/left_rpm', 10)
+        self.right_rpm_pub = self.create_publisher(Float32, '/wheel_speed/right_rpm', 10)
         self.create_service(Trigger, '/reset_odometry', self._reset_odom_cb)
         self.create_service(SetBool, '/calibrate_encoders', self._calibrate_cb)
 
@@ -167,17 +173,19 @@ class ArduinoBridgeNode(Node):
         self._connect_serial()
         self.create_timer(1.0 / self.tx_rate, self._io_timer_cb)
 
-        # 5. Convert incoming 1024 CDR ticks into linear velocity and integrated pose
-        # self.declare_parameter('counts_per_rev', 1024.0)   # 256 PPR * 4x quadrature
-        # self.declare_parameter('wheel_radius_m', 130)
-        # self.cpr = self.get_parameter('counts_per_rev').value
-        # self.wheel_r = self.get_parameter('wheel_radius_m').value
-        # self.prev_left_ticks = None
-        # self.prev_right_ticks = None
-        # self.last_odom_time = None
-        # self.x = 0.0
-        # self.y = 0.0
-        # self.theta = 0.0
+        # 5. Odometry state: convert encoder ticks into linear velocity and integrated pose
+        self.declare_parameter('counts_per_rev', 8192.0, num())   # AMT102-V: 2048 PPR * 4x quadrature
+        self.declare_parameter('wheel_radius_m', 0.130, num())    # Wheel radius in meters
+        self.cpr = float(self.get_parameter('counts_per_rev').value)
+        self.wheel_r = float(self.get_parameter('wheel_radius_m').value)
+        if self.cpr <= 0.0 or self.wheel_r <= 0.0:
+            raise ValueError('counts_per_rev and wheel_radius_m must be > 0')
+        self.prev_left_ticks = None
+        self.prev_right_ticks = None
+        self.last_odom_time = None
+        self.x = 0.0
+        self.y = 0.0
+        self.theta = 0.0
 
     # ------------------------------------------------------------------ helpers
     def _age_sec(self, now, stamp) -> float:
@@ -245,11 +253,16 @@ class ArduinoBridgeNode(Node):
         self.last_cmd_time = self.get_clock().now()
 
     def _reset_odom_cb(self, _request, response):
-        """Service callback for `/reset_odometry`: zeroes stored encoder tick counters."""
+        """Service callback for `/reset_odometry`: zeroes tick counters and integrated pose."""
         self.left_ticks = 0
         self.right_ticks = 0
+        self.prev_left_ticks = None
+        self.prev_right_ticks = None
+        self.x = 0.0
+        self.y = 0.0
+        self.theta = 0.0
         response.success = True
-        response.message = 'Odometry tick counters reset to 0.'
+        response.message = 'Odometry tick counters and pose reset to 0.'
         return response
 
     def _calibrate_cb(self, request, response):
@@ -287,23 +300,29 @@ class ArduinoBridgeNode(Node):
                     'the Mega is browning out: check its 5 V supply and common ground with the ESCs.')
             self.last_rx_time = now
             return
+        # Telemetry layout: <leftTicks,rightTicks,leftRpm,rightRpm,batteryV>
+        # RPM values are signed encoder shaft speeds (positive = forward).
         parts = frame.split(',')
-        if len(parts) < 2:
+        if len(parts) < 4:
             return
         try:
             left = int(parts[0])
             right = int(parts[1])
-            batt = float(parts[2]) if len(parts) >= 3 else None
+            left_rpm = float(parts[2])
+            right_rpm = float(parts[3])
         except ValueError:
             self.get_logger().debug(f'Ignoring malformed telemetry frame: {frame!r}')
             return
         self.left_ticks = left
         self.right_ticks = right
         self.last_rx_time = now
-        if batt is not None:
-            msg = Float32()
-            msg.data = batt
-            self.batt_pub.publish(msg)
+
+        rpm_msg = Float32()
+        rpm_msg.data = left_rpm
+        self.left_rpm_pub.publish(rpm_msg)
+        rpm_msg = Float32()
+        rpm_msg.data = right_rpm
+        self.right_rpm_pub.publish(rpm_msg)
 
     def _io_timer_cb(self):
         """Periodic timer callback (25 Hz): read telemetry, then send a command only if the link is up."""
@@ -372,36 +391,42 @@ class ArduinoBridgeNode(Node):
             self._close_serial()
 
     def _publish_odom(self, now):
-        """Publish Odometry header frame (`odom` -> `base_link`) for downstream TF/Foxglove consumers."""
+        """Publish Odometry (`odom` -> `base_link`) with integrated pose and twist from encoder ticks."""
         odom = Odometry()
         odom.header.stamp = now.to_msg()
         odom.header.frame_id = 'odom'
         odom.child_frame_id = 'base_link'
 
-        # Convert incoming 1024 CDR ticks into linear velocity and integrated pose
-        # (needs `import math` and the parameters commented out in __init__)
-        # if self.prev_left_ticks is not None and self.last_odom_time is not None:
-        #     dt = (now - self.last_odom_time).nanoseconds * 1e-9
-        #     if dt > 1e-4:
-        #         d_left = (2.0 * math.pi * self.wheel_r) * ((self.left_ticks - self.prev_left_ticks) / self.cpr)
-        #         d_right = (2.0 * math.pi * self.wheel_r) * ((self.right_ticks - self.prev_right_ticks) / self.cpr)
-        #         d_center = 0.5 * (d_left + d_right)
-        #         d_theta = (d_right - d_left) / self.wheel_sep
-        #
-        #         self.x += d_center * math.cos(self.theta + 0.5 * d_theta)
-        #         self.y += d_center * math.sin(self.theta + 0.5 * d_theta)
-        #         self.theta += d_theta
-        #
-        #         odom.pose.pose.position.x = self.x
-        #         odom.pose.pose.position.y = self.y
-        #         odom.pose.pose.orientation.z = math.sin(self.theta * 0.5)
-        #         odom.pose.pose.orientation.w = math.cos(self.theta * 0.5)
-        #         odom.twist.twist.linear.x = d_center / dt
-        #         odom.twist.twist.angular.z = d_theta / dt
-        #
-        # self.prev_left_ticks = self.left_ticks
-        # self.prev_right_ticks = self.right_ticks
-        # self.last_odom_time = now
+        # Convert cumulative encoder ticks into per-wheel distance, then integrate
+        # the differential-drive pose. If the Arduino rebooted its tick counters
+        # dropped to 0; skip that frame instead of integrating a huge negative jump.
+        if self.prev_left_ticks is not None and self.last_odom_time is not None:
+            dt = self._age_sec(now, self.last_odom_time)
+            d_left_ticks = self.left_ticks - self.prev_left_ticks
+            d_right_ticks = self.right_ticks - self.prev_right_ticks
+            # A reboot resets counters to 0; detect that as a large negative jump
+            # rather than rejecting all negative (reverse) motion.
+            reboot_suspect = (d_left_ticks < -self.cpr) or (d_right_ticks < -self.cpr)
+            if dt > 1e-4 and not reboot_suspect:
+                d_left = (2.0 * math.pi * self.wheel_r) * (d_left_ticks / self.cpr)
+                d_right = (2.0 * math.pi * self.wheel_r) * (d_right_ticks / self.cpr)
+                d_center = 0.5 * (d_left + d_right)
+                d_theta = (d_right - d_left) / self.wheel_sep
+
+                self.x += d_center * math.cos(self.theta + 0.5 * d_theta)
+                self.y += d_center * math.sin(self.theta + 0.5 * d_theta)
+                self.theta += d_theta
+
+                odom.pose.pose.position.x = self.x
+                odom.pose.pose.position.y = self.y
+                odom.pose.pose.orientation.z = math.sin(self.theta * 0.5)
+                odom.pose.pose.orientation.w = math.cos(self.theta * 0.5)
+                odom.twist.twist.linear.x = d_center / dt
+                odom.twist.twist.angular.z = d_theta / dt
+
+        self.prev_left_ticks = self.left_ticks
+        self.prev_right_ticks = self.right_ticks
+        self.last_odom_time = now
 
         self.odom_pub.publish(odom)
 

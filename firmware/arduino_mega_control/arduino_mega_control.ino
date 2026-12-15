@@ -5,9 +5,6 @@
 #include <math.h>
 #include "esc_calibration.h"
 
-float leftUsOut = 0;        // debugging
-float rightUsOut = 0;       // debugging
-
 // ------ ESC Pins and Motor Direction ------
 constexpr uint8_t LEFT_ESC_PIN = 9;     // Arduino signal pin for the left ESC
 constexpr uint8_t RIGHT_ESC_PIN = 10;   // Arduino signal pin for the right ESC
@@ -150,9 +147,6 @@ void updateWheelRpm(float dtSec)
 
   lastLeftTicks = currentLeftTicks;
   lastRightTicks = currentRightTicks;
-
-  leftUsOut = leftRpm;
-  rightUsOut = rightRpm;
 }
 
 // Clamp a value to the specified range.
@@ -406,6 +400,7 @@ void setup()
   // Hold both ESCs at the 1500 us neutral pulse during startup to arm them.
   applyNeutralFailsafe();
   delay(ESC_ARM_DELAY_MS);
+  Serial.println("<READY>");
 
   // Save the starting encoder counts and timestamp for RPM measurement.
   noInterrupts();
@@ -463,6 +458,11 @@ void loop()
   }
 
   // Send structured telemetry to arduino_bridge_node at 25 Hz.
+  // Frame layout: <leftTicks,rightTicks,leftRpm,rightRpm,batteryV>
+  //   leftTicks/rightTicks : cumulative encoder counts (long)
+  //   leftRpm/rightRpm     : signed encoder shaft speed in RPM, positive = forward
+  //                          (updated at 20 Hz, so a sample may be one period stale)
+  //   batteryV             : placeholder 0.00 until battery sensing is implemented
   if ((now - lastTelemetryMs) >= TELEMETRY_PERIOD_MS)
   {
     lastTelemetryMs = now;
@@ -476,9 +476,9 @@ void loop()
     Serial.print(',');
     Serial.print(rCopy);
     Serial.print(',');
-    Serial.print(leftUsOut);        // debug to read rpm
+    Serial.print(leftRpm);
     Serial.print(',');
-    Serial.print(rightUsOut);       // debug to read rpm
+    Serial.print(rightRpm);
     Serial.println(",0.00>");
   }
 }

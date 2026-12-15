@@ -325,7 +325,7 @@ Plug in the 8BitDo gamepad and launch the teleop pipeline:
    * **Windows PowerShell (Default XInput Sender):** *(Do not click inside this console window after starting, as Windows QuickEdit pauses polling)*
 
      ```
-     py -3 "$env:USERPROFILE\Programming\ELE407\Roboporter-V4\tools\wsl_gamepad_bridge\win_joy_sender.py"
+     py -3 "$env:USERPROFILE\roboporter_ws\Roboporter-V4\tools\wsl_gamepad_bridge\win_joy_sender.py"
      
      ```
 
@@ -366,7 +366,7 @@ Plug in the 8BitDo gamepad and launch the teleop pipeline:
      source ~/roboporter_ws/install/setup.bash
      ros2 run roboporter_drivers arduino_bridge_node --ros-args \
        -p serial_port:=/dev/ttyACM1 \
-       -p wheel_separation_m:=0.45
+       -p wheel_separation_m:=0.35
      
      ```
 
