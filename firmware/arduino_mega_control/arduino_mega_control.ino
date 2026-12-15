@@ -53,7 +53,7 @@ constexpr uint8_t RIGHT_ENC_B = 19;                       // Arduino pin for cha
 // Set the signs so both counts increase when the wheels turn toward the front of the chassis.
 // Set these signs independently of LEFT_ESC_DIR and RIGHT_ESC_DIR.
 constexpr int LEFT_ENC_DIR = 1;                           // Left encoder sign: +1 keeps the lookup result; -1 reverses it.
-constexpr int RIGHT_ENC_DIR = 1;                          // Right encoder sign: +1 keeps the lookup result; -1 reverses it.
+constexpr int RIGHT_ENC_DIR = -1;                          // Right encoder sign: +1 keeps the lookup result; -1 reverses it.
 
 // Encoder state: cumulative counts and previous A/B levels
 volatile long leftTicks = 0;                              // Cumulative left encoder count
@@ -93,9 +93,9 @@ WheelPidState leftPid = {};
 WheelPidState rightPid = {};
 
 // PID gains
-constexpr float WHEEL_KP = 0.5;     // Kp
-constexpr float WHEEL_KI = 0.1;     // Ki
-constexpr float WHEEL_KD = 0.0;     // Kd
+constexpr float WHEEL_KP = 0.7;     // Kp
+constexpr float WHEEL_KI = 0.4;     // Ki
+constexpr float WHEEL_KD = 0.1;     // Kd
 
 // Clear the PID history and invalidate the previous RPM measurement.
 void resetPidHistory(WheelPidState &pid)
