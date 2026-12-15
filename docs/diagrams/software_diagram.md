@@ -54,5 +54,53 @@ flowchart TD
     %% Styling for planned / inactive layers
     style L5 fill:#f5f5f5,stroke:#bdbdbd,stroke-dasharray: 5 5;
     classDef planned fill:#ffffff,stroke:#9e9e9e,stroke-dasharray: 4 4;
-    class sensors,nav planned;
+    class nav planned;
+```
+
+**Legend:** solid arrows = command / data flow · dashed arrows = telemetry & monitoring · thick arrows = physical hardware links
+
+Simplified Software Architecture
+```mermaid 
+---
+title: Simplified Software Architecture
+---
+flowchart TD
+    subgraph L1["Operator station"]
+        input["Gamepad input"]
+        teleop["Teleop processing"]
+        ui["Monitoring UI"]
+    end
+
+    subgraph L2["Safety & arbitration"]
+        safety["Watchdog + command mux"]
+    end
+
+    subgraph L3["Drivers & telemetry"]
+        bridge["Command/feedback bridge"]
+        gateway["Telemetry gateway"]
+    end
+
+    subgraph L4["Embedded control"]
+        firmware["Firmware control loop"]
+    end
+
+    subgraph L5["Future navigation"]
+        nav["Planner / controller"]
+    end
+
+    input --> teleop
+    teleop ==>|"commands"| safety
+    safety ==>|"arbitrated cmd_vel"| bridge
+    bridge ==>|"command frames"| firmware
+
+    firmware -.->|"feedback"| bridge
+    bridge -.->|"battery / health"| safety
+    bridge -.->|"odometry"| gateway
+    gateway -.->|"telemetry stream"| ui
+
+    nav -.->|"future nav commands"| safety
+
+    style L5 fill:#f5f5f5,stroke:#bdbdbd,stroke-dasharray: 5 5;
+    classDef planned fill:#ffffff,stroke:#9e9e9e,stroke-dasharray: 4 4;
+    class nav planned;
 ```

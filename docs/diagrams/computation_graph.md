@@ -44,10 +44,9 @@ flowchart LR
     %% Telemetry flow to operator
     gateway -.->|"WebSocket stream (Wi-Fi)"| foxglove_ui
 
-    %% Planned sensor flows
+    %% Sensor flows
     sensors -.->|"/scan, ranges"| gateway
 
     %% Styling
     classDef planned fill:#ffffff,stroke:#9e9e9e,stroke-dasharray: 4 4;
-    class sensors planned;
 ```
