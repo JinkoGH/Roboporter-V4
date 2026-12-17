@@ -28,10 +28,6 @@ This node therefore sends NOTHING until it has received a valid frame from the
  running sketch (`<READY>` or a telemetry frame). If telemetry stops for longer
  than `link_timeout_sec` (Arduino reset by a brown-out, cable glitch, etc.) it
  stops transmitting again so the bootloader can time out and the sketch restarts.
-
-Compatibility notes (ROS 2 Lyrical / Python 3.14):
- - Logger uses `.warning()`; the deprecated `.warn()` alias no longer exists.
- - Ctrl-C may surface as `ExternalShutdownException` rather than KeyboardInterrupt.
 """
 
 import glob
@@ -120,6 +116,7 @@ class ArduinoBridgeNode(Node):
         self.declare_parameter('cmd_timeout_sec', 0.25, num())          # Send zero if /cmd_vel stalls for this long
         self.declare_parameter('link_timeout_sec', 0.5, num())          # Stop TX if no frames from Arduino for this long
         self.declare_parameter('reconnect_period_sec', 1.0, num())      # How often to retry opening the port
+        self.declare_parameter('publish_motor_debug', False)            # Publish normalized motor commands for PID tuning
 
         # 2. Internal State Variables
         self.port_param = str(self.get_parameter('serial_port').value)
@@ -131,6 +128,7 @@ class ArduinoBridgeNode(Node):
         self.cmd_timeout = float(self.get_parameter('cmd_timeout_sec').value)
         self.link_timeout = float(self.get_parameter('link_timeout_sec').value)
         self.reconnect_period = float(self.get_parameter('reconnect_period_sec').value)
+        self.publish_motor_debug = bool(self.get_parameter('publish_motor_debug').value)
 
         if self.tx_rate <= 0.0:
             raise ValueError('tx_rate_hz must be > 0')
@@ -166,6 +164,11 @@ class ArduinoBridgeNode(Node):
         # Signed encoder shaft speeds (RPM, positive = forward), straight from firmware.
         self.left_rpm_pub = self.create_publisher(Float32, '/wheel_speed/left_rpm', 10)
         self.right_rpm_pub = self.create_publisher(Float32, '/wheel_speed/right_rpm', 10)
+        # Optional PID-tuning debug topics: normalized [-1.0, 1.0] motor commands
+        # actually written to the serial link. Off by default; enable with
+        # `-p publish_motor_debug:=true` while tuning the velocity PID loop.
+        self.motor_cmd_left_pub = self.create_publisher(Float32, '/motor_cmd/left', 10)
+        self.motor_cmd_right_pub = self.create_publisher(Float32, '/motor_cmd/right', 10)
         self.create_service(Trigger, '/reset_odometry', self._reset_odom_cb)
         self.create_service(SetBool, '/calibrate_encoders', self._calibrate_cb)
 
@@ -379,6 +382,15 @@ class ArduinoBridgeNode(Node):
 
         # 3. Transmit motor command packet (ONLY while the sketch is running)
         left_cmd, right_cmd = self._compute_differential(now)
+        if self.publish_motor_debug:
+            # Mirror the exact normalised commands sent over serial so Foxglove
+            # can plot target effort alongside measured RPM during PID tuning.
+            cmd_msg = Float32()
+            cmd_msg.data = left_cmd
+            self.motor_cmd_left_pub.publish(cmd_msg)
+            cmd_msg = Float32()
+            cmd_msg.data = right_cmd
+            self.motor_cmd_right_pub.publish(cmd_msg)
         try:
             self.ser.write(format_command(left_cmd, right_cmd))
         except serial.SerialTimeoutException:

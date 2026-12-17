@@ -10,10 +10,25 @@ Safety Watchdog Node for Roboporter V4.
 """
 
 import rclpy
-from rclpy.node import Node
+from diagnostic_msgs.msg import DiagnosticArray, DiagnosticStatus, KeyValue
 from geometry_msgs.msg import Twist
+from rcl_interfaces.msg import ParameterDescriptor
+from rclpy.executors import ExternalShutdownException
+from rclpy.node import Node
+from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy
 from std_msgs.msg import Bool, Float32
 from std_srvs.srv import Trigger
+
+# Best-effort QoS for command heartbeat subscriptions: MUST match the publisher
+# reliability used by teleop/mux (cmd_vel_mux publishes /cmd_vel as BEST_EFFORT).
+# A RELIABLE subscriber silently receives nothing from a BEST_EFFORT publisher,
+# which would lock the robot in failsafe if a future teleop or Nav2 node
+# switches its output to best-effort.
+CMD_QOS = QoSProfile(
+    depth=10,
+    reliability=ReliabilityPolicy.BEST_EFFORT,
+    history=HistoryPolicy.KEEP_LAST,
+)
 
 
 class WatchdogNode(Node):
@@ -55,13 +70,15 @@ class WatchdogNode(Node):
         #    watchdog stays clear while the robot is being driven autonomously.
         #    Note: callbacks are passed as function references so ROS 2 invokes
         #    them automatically whenever new messages arrive.
-        self.create_subscription(Twist, '/teleop_cmd_vel', self._cmd_cb, 10)
-        self.create_subscription(Twist, '/nav_cmd_vel', self._cmd_cb, 10)
+        #    BEST_EFFORT QoS matches cmd_vel_mux/teleop publishers (see CMD_QOS).
+        self.create_subscription(Twist, '/teleop_cmd_vel', self._cmd_cb, CMD_QOS)
+        self.create_subscription(Twist, '/nav_cmd_vel', self._cmd_cb, CMD_QOS)
         self.create_subscription(Float32, '/battery_status', self._battery_cb, 10)
 
         # 4. Publishers & Services (Outputs & Operator Controls)
         self.failsafe_pub = self.create_publisher(Twist, '/failsafe_cmd_vel', 10)
         self.health_pub = self.create_publisher(Bool, '/sys_health', 10)
+        self.diag_pub = self.create_publisher(DiagnosticArray, '/diagnostics', 10)
         self.create_service(Trigger, '/reset_failsafe', self._reset_cb)
 
         # 5. Periodic Execution Timer
@@ -129,6 +146,12 @@ class WatchdogNode(Node):
         # halt and drive on a flaky link.
         if comms_timed_out:
             self.last_clear_time = None
+            # Latch the fault on timeout (but never before the first command has
+            # ever arrived, so normal boot stays unlatched). This makes the
+            # `clear_debounce_sec` hysteresis real: recovery requires the
+            # heartbeat to stay continuously fresh for the debounce window.
+            if self.last_cmd_time is not None and not self.latched_fault:
+                self.latched_fault = True
         elif self.last_clear_time is not None:
             clear_elapsed = (now - self.last_clear_time).nanoseconds * 1e-9
             if self.auto_clear and not self.battery_fault and clear_elapsed >= self.debounce:
@@ -145,19 +168,64 @@ class WatchdogNode(Node):
         health_msg.data = not self.failsafe_active
         self.health_pub.publish(health_msg)
 
+        self._publish_diagnostics(now, comms_timed_out)
+
         if self.failsafe_active:                                            # While failsafe is active, publish a default all-zero Twist() (linear=0, angular=0)
             self.failsafe_pub.publish(Twist())
+
+    def _publish_diagnostics(self, now, comms_timed_out: bool):
+        """
+        Publish a DiagnosticArray on /diagnostics so Foxglove (and `ros2 topic echo`)
+          - comms_timed_out: no fresh command heartbeat within `comms_timeout_sec`
+          - battery_fault: voltage below `min_battery_voltage` (when enabled)
+          - latched_fault: hysteresis latch awaiting debounce-window recovery
+        Level mapping: OK when healthy, WARN on comms timeout, ERROR on battery
+        fault or an unresolved latch.
+        """
+        diag = DiagnosticArray()
+        diag.header.stamp = now.to_msg()
+
+        status = DiagnosticStatus()
+        status.name = 'watchdog_node'
+        status.hardware_id = 'roboporter_safety'
+        if self.battery_fault:
+            status.level = DiagnosticStatus.ERROR
+            status.message = 'Battery fault: voltage below threshold'
+        elif comms_timed_out:
+            status.level = DiagnosticStatus.WARN
+            status.message = 'Comms timeout: no fresh command heartbeat'
+        elif self.latched_fault:
+            status.level = DiagnosticStatus.ERROR
+            status.message = 'Failsafe latched: awaiting debounce-window recovery'
+        else:
+            status.level = DiagnosticStatus.OK
+            status.message = 'Command link healthy'
+
+        last_cmd_age = -1.0
+        if self.last_cmd_time is not None:
+            last_cmd_age = (now - self.last_cmd_time).nanoseconds * 1e-9
+        status.values = [
+            KeyValue(key='comms_timed_out', value=str(comms_timed_out)),
+            KeyValue(key='battery_fault', value=str(self.battery_fault)),
+            KeyValue(key='latched_fault', value=str(self.latched_fault)),
+            KeyValue(key='failsafe_active', value=str(self.failsafe_active)),
+            KeyValue(key='last_cmd_age_sec', value=f'{last_cmd_age:.3f}'),
+        ]
+        diag.status.append(status)
+        self.diag_pub.publish(diag)
 
 
 def main(args=None):
     """Entry point: initialise rclpy, run the watchdog until shutdown."""
     rclpy.init(args=args)
-    node = WatchdogNode()
+    node = None
     try:
+        node = WatchdogNode()
         rclpy.spin(node)
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
-        node.destroy_node()
+        if node is not None:
+            node.destroy_node()
         if rclpy.ok():
             rclpy.shutdown()

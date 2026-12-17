@@ -13,10 +13,11 @@ If all sources are stale (older than `source_timeout_sec`) or manual mode is
 """
 
 import rclpy
-from rclpy.node import Node
-from rclpy.qos import QoSProfile, ReliabilityPolicy, HistoryPolicy
 from diagnostic_msgs.msg import DiagnosticArray, DiagnosticStatus, KeyValue
 from geometry_msgs.msg import Twist
+from rclpy.executors import ExternalShutdownException
+from rclpy.node import Node
+from rclpy.qos import QoSProfile, ReliabilityPolicy, HistoryPolicy
 from std_srvs.srv import SetBool
 
 # Best-effort QoS for the command chain: stale commands must never queue up and
@@ -148,7 +149,18 @@ class CmdVelMux(Node):
 
         status = DiagnosticStatus()
         status.name = 'cmd_vel_mux'
-        status.level = DiagnosticStatus.OK if selected in ('teleop', 'nav') else DiagnosticStatus.ERROR
+        status.hardware_id = 'roboporter_safety'
+        # Level mapping: normal operation (including the safe idle_zero fallback)
+        # is OK; a watchdog failsafe channel is WARN (the mux cannot tell a comms
+        # timeout from a battery fault - both arrive as /failsafe_cmd_vel, so the
+        # watchdog's own /diagnostics entry carries the detail); an operator
+        # lockout is ERROR.
+        if selected == 'lockout':
+            status.level = DiagnosticStatus.ERROR
+        elif selected == 'failsafe':
+            status.level = DiagnosticStatus.WARN
+        else:
+            status.level = DiagnosticStatus.OK
         status.message = f'Active source: {selected}'
         status.values = [
             KeyValue(key='active_source', value=str(selected)),
@@ -165,12 +177,14 @@ class CmdVelMux(Node):
 def main(args=None):
     """Entry point: initialise rclpy, run the multiplexer until shutdown."""
     rclpy.init(args=args)
-    node = CmdVelMux()
+    node = None
     try:
+        node = CmdVelMux()
         rclpy.spin(node)
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
-        node.destroy_node()
+        if node is not None:
+            node.destroy_node()
         if rclpy.ok():
             rclpy.shutdown()

@@ -34,61 +34,17 @@
         }
       }
     },
-    "Statistic!health": {
-      "topicPath": "/sys_health",
-      "valueField": "data",
-      "backgroundColor": "#1c2128",
-      "textColor": "#e6edf3",
-      "fontSize": 24,
-      "showLabel": true,
-      "labelText": "System health",
-      "colorize": true,
-      "colorRules": [
-        {
-          "path": "data",
-          "comparator": "==",
-          "value": true,
-          "color": "#3fb950"
-        },
-        {
-          "path": "data",
-          "comparator": "==",
-          "value": false,
-          "color": "#f85149"
-        }
-      ]
+    "RawMessages!sys_health": {
+      "topic": "/sys_health",
+      "fontSize": 14,
+      "diffEnabled": false,
+      "diffType": "previous message"
     },
-    "Indicator!drive_status": {
-      "topicPath": "/sys_health",
-      "valueField": "data",
-      "backgroundColor": "#1c2128",
-      "textColor": "#e6edf3",
-      "fontSize": 20,
-      "showLabel": true,
-      "labelText": "Drive status",
-      "colorize": true,
-      "colorRules": [
-        {
-          "path": "data",
-          "comparator": "==",
-          "value": true,
-          "color": "#3fb950"
-        },
-        {
-          "path": "data",
-          "comparator": "==",
-          "value": false,
-          "color": "#f85149"
-        }
-      ]
-    },
-    "Diagnostic!mux": {
-      "topicPath": "/diagnostics",
-      "backgroundColor": "#1c2128",
-      "showNameColumn": true,
-      "showMessageColumn": true,
-      "showLevelColumn": true,
-      "showKeyValueColumn": true
+    "RawMessages!diagnostics": {
+      "topic": "/diagnostics",
+      "fontSize": 14,
+      "diffEnabled": false,
+      "diffType": "previous message"
     },
     "Plot!battery": {
       "paths": [
@@ -249,8 +205,8 @@
         "first": {
           "direction": "row",
           "splitPercentage": 50,
-          "first": "Statistic!health",
-          "second": "Indicator!drive_status"
+          "first": "RawMessages!sys_health",
+          "second": "RawMessages!diagnostics"
         },
         "second": {
           "direction": "column",
@@ -274,7 +230,7 @@
         },
         "second": "Plot!wheel_speed"
       },
-      "second": "Diagnostic!mux"
+      "second": "RawMessages!diagnostics"
     }
   }
 }
