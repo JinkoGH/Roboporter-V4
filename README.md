@@ -200,7 +200,7 @@ The Arduino Mega firmware enforces its own independent safety layer beneath the 
 1. **Connect via SSH & Configure Base Ubuntu 26.04 / ROS 2 Lyrical Environment:**
 
    ```bash
-   # Note: 10.218.149.183 is the specific phone hotspot IP used during bench testing; update if DHCP reassigns it
+
    ssh roboporter@10.218.149.183
    
    ```
@@ -385,22 +385,7 @@ Plug in the 8BitDo gamepad and launch the teleop pipeline:
 
 2. Select **Open Connection** $\rightarrow$ **Foxglove WebSocket** and enter `ws://10.218.149.183:8765` *(specific phone hotspot IP for `roboporter-rpi4`; update if hotspot DHCP changes)*.
 
-3. Import the dashboard layout from `config/foxglove_dashboard.json` (plotting `/cmd_vel.linear.x` vs. `/odom.twist.twist.linear.x` alongside `/sys_health` and `/battery_status`).
-
-   > **Note:** Some dashboard panels (`/scan`, `/ultrasonic/ranges.range`, and the 3D view following `laser_frame`) reference sensor topics and TF frames that are not published yet — those panels will stay empty until the LiDAR/ultrasonic drivers and URDF land.
-
-4. **Closed-Loop Discrete Velocity PID Controls (NOT IMPLEMENTED):**
-   > ⚠️ The `<PID,1>` and `<GAIN,Kp,Ki,Kd>` serial commands documented here are **not implemented** in the current firmware, which runs open-loop PWM only (encoder ISRs are commented out). This section is retained as a design note for future closed-loop work.
-
-   Inject a clean `0.25 m/s` step input onto `/teleop_cmd_vel` to record step-response curves in Foxglove Studio (`Ctrl+C` tests the `<250 ms` watchdog cutoff):
-
-   ```
-   export ROS_DOMAIN_ID=1
-   ros2 topic pub -r 25 /teleop_cmd_vel geometry_msgs/msg/Twist \
-     "{linear: {x: 0.25, y: 0.0, z: 0.0}, angular: {x: 0.0, y: 0.0, z: 0.0}}"
-   
-   ```
-
+3. Import the dashboard layout from `config/foxglove_dashboard.json`
 ---
 
 ## Gazebo Digital Twin & Phase 2 Groundwork

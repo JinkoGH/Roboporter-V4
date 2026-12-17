@@ -1,6 +1,384 @@
 {
   "configById": {
-    "3D!lidar": {
+    "Indicator!bench_health": {
+      "title": "Drive status",
+      "path": "/sys_health.data",
+      "style": "background",
+      "fontSize": 22,
+      "fallbackColor": "#6e7681",
+      "fallbackLabel": "NO DATA",
+      "rules": [
+        {
+          "operator": "=",
+          "rawValue": "true",
+          "color": "#3fb950",
+          "label": "DRIVE OK"
+        },
+        {
+          "operator": "=",
+          "rawValue": "false",
+          "color": "#f85149",
+          "label": "FAILSAFE"
+        }
+      ]
+    },
+    "StateTransitions!bench_health": {
+      "title": "System health history (/sys_health)",
+      "paths": [
+        {
+          "value": "/sys_health.data",
+          "label": "System health (true=OK, false=Failsafe)",
+          "enabled": true,
+          "timestampMethod": "receiveTime"
+        }
+      ],
+      "isSynced": true,
+      "showLegend": true,
+      "legendDisplay": "top"
+    },
+    "Plot!bench_linear": {
+      "title": "Linear velocity (m/s)",
+      "paths": [
+        {
+          "value": "/odom.twist.twist.linear.x",
+          "label": "Odometry linear.x (m/s)",
+          "color": "#4ebfc5",
+          "enabled": true,
+          "showLine": true,
+          "timestampMethod": "receiveTime"
+        },
+        {
+          "value": "/cmd_vel.linear.x",
+          "label": "Mux output /cmd_vel (m/s)",
+          "color": "#efa65a",
+          "enabled": true,
+          "showLine": true,
+          "timestampMethod": "receiveTime"
+        },
+        {
+          "value": "/teleop_cmd_vel.linear.x",
+          "label": "Teleop /teleop_cmd_vel (m/s)",
+          "color": "#a371f7",
+          "enabled": true,
+          "showLine": true,
+          "timestampMethod": "receiveTime"
+        },
+        {
+          "value": "/failsafe_cmd_vel.linear.x",
+          "label": "Failsafe override (m/s)",
+          "color": "#f85149",
+          "enabled": true,
+          "showLine": true,
+          "timestampMethod": "receiveTime"
+        }
+      ],
+      "xAxisVal": "timestamp",
+      "showXAxisLabels": true,
+      "showYAxisLabels": true,
+      "showLegend": true,
+      "legendDisplay": "top",
+      "isSynced": true
+    },
+    "Plot!bench_angular": {
+      "title": "Angular yaw rate (rad/s)",
+      "paths": [
+        {
+          "value": "/odom.twist.twist.angular.z",
+          "label": "Odometry angular.z (rad/s)",
+          "color": "#4ebfc5",
+          "enabled": true,
+          "showLine": true,
+          "timestampMethod": "receiveTime"
+        },
+        {
+          "value": "/cmd_vel.angular.z",
+          "label": "Mux output /cmd_vel (rad/s)",
+          "color": "#efa65a",
+          "enabled": true,
+          "showLine": true,
+          "timestampMethod": "receiveTime"
+        },
+        {
+          "value": "/teleop_cmd_vel.angular.z",
+          "label": "Teleop /teleop_cmd_vel (rad/s)",
+          "color": "#a371f7",
+          "enabled": true,
+          "showLine": true,
+          "timestampMethod": "receiveTime"
+        },
+        {
+          "value": "/failsafe_cmd_vel.angular.z",
+          "label": "Failsafe override (rad/s)",
+          "color": "#f85149",
+          "enabled": true,
+          "showLine": true,
+          "timestampMethod": "receiveTime"
+        }
+      ],
+      "xAxisVal": "timestamp",
+      "showXAxisLabels": true,
+      "showYAxisLabels": true,
+      "showLegend": true,
+      "legendDisplay": "top",
+      "isSynced": true
+    },
+    "Plot!bench_wheel_rpm": {
+      "title": "Measured wheel speed (RPM)",
+      "paths": [
+        {
+          "value": "/wheel_speed/left_rpm.data",
+          "label": "Left wheel RPM",
+          "color": "#4ebfc5",
+          "enabled": true,
+          "showLine": true,
+          "timestampMethod": "receiveTime"
+        },
+        {
+          "value": "/wheel_speed/right_rpm.data",
+          "label": "Right wheel RPM",
+          "color": "#efa65a",
+          "enabled": true,
+          "showLine": true,
+          "timestampMethod": "receiveTime"
+        }
+      ],
+      "xAxisVal": "timestamp",
+      "showXAxisLabels": true,
+      "showYAxisLabels": true,
+      "showLegend": true,
+      "legendDisplay": "top",
+      "isSynced": true
+    },
+    "Plot!bench_motor_cmd": {
+      "title": "Normalized motor command [-1, 1] (requires publish_motor_debug:=true)",
+      "paths": [
+        {
+          "value": "/motor_cmd/left.data",
+          "label": "Left motor cmd (norm)",
+          "color": "#4ebfc5",
+          "enabled": true,
+          "showLine": true,
+          "timestampMethod": "receiveTime"
+        },
+        {
+          "value": "/motor_cmd/right.data",
+          "label": "Right motor cmd (norm)",
+          "color": "#efa65a",
+          "enabled": true,
+          "showLine": true,
+          "timestampMethod": "receiveTime"
+        }
+      ],
+      "xAxisVal": "timestamp",
+      "showXAxisLabels": true,
+      "showYAxisLabels": true,
+      "showLegend": true,
+      "legendDisplay": "top",
+      "isSynced": true,
+      "minYValue": -1.1,
+      "maxYValue": 1.1
+    },
+    "RosOut!bench_log": {
+      "searchTerms": [],
+      "minLogLevel": 1
+    },
+    "Indicator!safety_health": {
+      "title": "Drive status",
+      "path": "/sys_health.data",
+      "style": "background",
+      "fontSize": 22,
+      "fallbackColor": "#6e7681",
+      "fallbackLabel": "NO DATA",
+      "rules": [
+        {
+          "operator": "=",
+          "rawValue": "true",
+          "color": "#3fb950",
+          "label": "DRIVE OK"
+        },
+        {
+          "operator": "=",
+          "rawValue": "false",
+          "color": "#f85149",
+          "label": "FAILSAFE"
+        }
+      ]
+    },
+    "StateTransitions!safety_health": {
+      "title": "Failsafe state transitions (/sys_health)",
+      "paths": [
+        {
+          "value": "/sys_health.data",
+          "label": "System health (true=OK, false=Failsafe)",
+          "enabled": true,
+          "timestampMethod": "receiveTime"
+        }
+      ],
+      "isSynced": true,
+      "showLegend": true,
+      "legendDisplay": "top"
+    },
+    "Gauge!safety_battery": {
+      "path": "/battery_status.data",
+      "minValue": 9.0,
+      "maxValue": 15.0,
+      "colorMode": "colormap",
+      "colorMap": "turbo"
+    },
+    "DiagnosticSummary!safety_diag_sum": {
+      "title": "Diagnostics summary (/diagnostics)",
+      "topicToRender": "/diagnostics",
+      "sortByLevel": true,
+      "minLevel": 0,
+      "pinnedIds": [],
+      "hardwareIdFilter": "",
+      "secondsUntilStale": 5
+    },
+    "DiagnosticStatusPanel!safety_diag_mux": {
+      "topicToRender": "/diagnostics",
+      "selectedHardwareId": "roboporter_safety",
+      "selectedName": "cmd_vel_mux",
+      "secondsUntilStale": 5
+    },
+    "DiagnosticStatusPanel!safety_diag_wd": {
+      "topicToRender": "/diagnostics",
+      "selectedHardwareId": "roboporter_safety",
+      "selectedName": "watchdog_node",
+      "secondsUntilStale": 5
+    },
+    "Plot!safety_battery": {
+      "title": "Battery voltage (V) \u2014 unwired placeholder",
+      "paths": [
+        {
+          "value": "/battery_status.data",
+          "label": "Battery reading (V)",
+          "color": "#e9b65a",
+          "enabled": true,
+          "showLine": true,
+          "timestampMethod": "receiveTime"
+        },
+        {
+          "value": "10.5",
+          "label": "Low-voltage threshold (10.5 V)",
+          "color": "#f85149",
+          "enabled": true,
+          "showLine": true,
+          "timestampMethod": "receiveTime"
+        }
+      ],
+      "xAxisVal": "timestamp",
+      "showXAxisLabels": true,
+      "showYAxisLabels": true,
+      "showLegend": true,
+      "legendDisplay": "top",
+      "isSynced": true,
+      "minYValue": 9.0,
+      "maxYValue": 15.0
+    },
+    "TopicGraph!safety_graph": {},
+    "RawMessages!safety_raw_health": {
+      "topicPath": "/sys_health",
+      "diffEnabled": false,
+      "diffMethod": "custom",
+      "diffTopicPath": "",
+      "showFullMessageForDiff": false,
+      "fontSize": 13
+    },
+    "RawMessages!safety_raw_diag": {
+      "topicPath": "/diagnostics",
+      "diffEnabled": false,
+      "diffMethod": "custom",
+      "diffTopicPath": "",
+      "showFullMessageForDiff": false,
+      "fontSize": 13
+    },
+    "RosOut!safety_log": {
+      "searchTerms": [],
+      "minLogLevel": 1
+    },
+    "Indicator!teleop_health": {
+      "title": "Drive status",
+      "path": "/sys_health.data",
+      "style": "background",
+      "fontSize": 28,
+      "fallbackColor": "#6e7681",
+      "fallbackLabel": "NO DATA",
+      "rules": [
+        {
+          "operator": "=",
+          "rawValue": "true",
+          "color": "#3fb950",
+          "label": "DRIVE OK"
+        },
+        {
+          "operator": "=",
+          "rawValue": "false",
+          "color": "#f85149",
+          "label": "FAILSAFE"
+        }
+      ]
+    },
+    "Gauge!teleop_speed": {
+      "path": "/odom.twist.twist.linear.x",
+      "minValue": -0.5,
+      "maxValue": 0.5,
+      "colorMode": "colormap",
+      "colorMap": "turbo"
+    },
+    "Gauge!teleop_battery": {
+      "path": "/battery_status.data",
+      "minValue": 9.0,
+      "maxValue": 15.0,
+      "colorMode": "colormap",
+      "colorMap": "turbo"
+    },
+    "Plot!teleop_vel": {
+      "title": "Commanded vs measured forward speed (m/s)",
+      "paths": [
+        {
+          "value": "/odom.twist.twist.linear.x",
+          "label": "Measured linear.x (m/s)",
+          "color": "#4ebfc5",
+          "enabled": true,
+          "showLine": true,
+          "timestampMethod": "receiveTime"
+        },
+        {
+          "value": "/cmd_vel.linear.x",
+          "label": "Commanded linear.x (m/s)",
+          "color": "#efa65a",
+          "enabled": true,
+          "showLine": true,
+          "timestampMethod": "receiveTime"
+        }
+      ],
+      "xAxisVal": "timestamp",
+      "showXAxisLabels": true,
+      "showYAxisLabels": true,
+      "showLegend": true,
+      "legendDisplay": "top",
+      "isSynced": true
+    },
+    "Plot!teleop_range": {
+      "title": "Ultrasonic range (m) \u2014 pending hardware",
+      "paths": [
+        {
+          "value": "/ultrasonic/ranges.range",
+          "label": "Ultrasonic range (m)",
+          "color": "#49bfae",
+          "enabled": true,
+          "showLine": true,
+          "timestampMethod": "receiveTime"
+        }
+      ],
+      "xAxisVal": "timestamp",
+      "showXAxisLabels": true,
+      "showYAxisLabels": true,
+      "showLegend": true,
+      "legendDisplay": "top",
+      "isSynced": true
+    },
+    "3D!nav_lidar": {
       "followTf": "laser_frame",
       "followMode": "follow-pose",
       "cameraState": {
@@ -34,46 +412,39 @@
         }
       }
     },
-    "RawMessages!sys_health": {
-      "topic": "/sys_health",
-      "fontSize": 14,
-      "diffEnabled": false,
-      "diffType": "previous message"
-    },
-    "RawMessages!diagnostics": {
-      "topic": "/diagnostics",
-      "fontSize": 14,
-      "diffEnabled": false,
-      "diffType": "previous message"
-    },
-    "Plot!battery": {
-      "paths": [
+    "Indicator!nav_health": {
+      "title": "Drive status",
+      "path": "/sys_health.data",
+      "style": "background",
+      "fontSize": 20,
+      "fallbackColor": "#6e7681",
+      "fallbackLabel": "NO DATA",
+      "rules": [
         {
-          "value": "/battery_status.data",
-          "label": "Battery reading",
-          "color": "#e9b65a",
-          "enabled": true,
-          "showLine": true,
-          "timestampMethod": "receiveTime"
+          "operator": "=",
+          "rawValue": "true",
+          "color": "#3fb950",
+          "label": "DRIVE OK"
         },
         {
-          "value": "/battery_status.data",
-          "label": "Low-voltage threshold (10.5 V)",
+          "operator": "=",
+          "rawValue": "false",
           "color": "#f85149",
-          "enabled": true,
-          "showLine": true,
-          "timestampMethod": "receiveTime",
-          "constantValue": 10.5
+          "label": "FAILSAFE"
         }
-      ],
-      "xAxisVal": "timestamp",
-      "showXAxisLabels": true,
-      "showYAxisLabels": true,
-      "showLegend": true,
-      "legendDisplay": "floating",
-      "isSynced": true
+      ]
     },
-    "Plot!range": {
+    "DiagnosticSummary!nav_diag_sum": {
+      "title": "Diagnostics summary",
+      "topicToRender": "/diagnostics",
+      "sortByLevel": true,
+      "minLevel": 0,
+      "pinnedIds": [],
+      "hardwareIdFilter": "",
+      "secondsUntilStale": 5
+    },
+    "Plot!nav_range": {
+      "title": "Ultrasonic range (m) \u2014 pending hardware",
       "paths": [
         {
           "value": "/ultrasonic/ranges.range",
@@ -88,31 +459,40 @@
       "showXAxisLabels": true,
       "showYAxisLabels": true,
       "showLegend": true,
-      "legendDisplay": "floating",
+      "legendDisplay": "top",
       "isSynced": true
     },
-    "Plot!linear": {
+    "Plot!nav_vel": {
+      "title": "Nav2 velocity tracking (m/s)",
       "paths": [
         {
           "value": "/odom.twist.twist.linear.x",
-          "label": "Odometry forward speed (m/s)",
+          "label": "Odometry linear.x (m/s)",
           "color": "#4ebfc5",
+          "enabled": true,
+          "showLine": true,
+          "timestampMethod": "receiveTime"
+        },
+        {
+          "value": "/nav_cmd_vel.linear.x",
+          "label": "Nav2 /nav_cmd_vel (m/s)",
+          "color": "#3fb950",
           "enabled": true,
           "showLine": true,
           "timestampMethod": "receiveTime"
         },
         {
           "value": "/cmd_vel.linear.x",
-          "label": "Commanded forward speed (m/s)",
+          "label": "Mux /cmd_vel (m/s)",
           "color": "#efa65a",
           "enabled": true,
           "showLine": true,
           "timestampMethod": "receiveTime"
         },
         {
-          "value": "/teleop_cmd_vel.linear.x",
-          "label": "Teleop forward speed (m/s)",
-          "color": "#a371f7",
+          "value": "/failsafe_cmd_vel.linear.x",
+          "label": "Failsafe override (m/s)",
+          "color": "#f85149",
           "enabled": true,
           "showLine": true,
           "timestampMethod": "receiveTime"
@@ -122,68 +502,158 @@
       "showXAxisLabels": true,
       "showYAxisLabels": true,
       "showLegend": true,
-      "legendDisplay": "floating",
+      "legendDisplay": "top",
       "isSynced": true
     },
-    "Plot!angular": {
-      "paths": [
-        {
-          "value": "/odom.twist.twist.angular.z",
-          "label": "Odometry yaw rate (rad/s)",
-          "color": "#4ebfc5",
-          "enabled": true,
-          "showLine": true,
-          "timestampMethod": "receiveTime"
-        },
-        {
-          "value": "/cmd_vel.angular.z",
-          "label": "Commanded yaw rate (rad/s)",
-          "color": "#efa65a",
-          "enabled": true,
-          "showLine": true,
-          "timestampMethod": "receiveTime"
-        },
-        {
-          "value": "/teleop_cmd_vel.angular.z",
-          "label": "Teleop yaw rate (rad/s)",
-          "color": "#a371f7",
-          "enabled": true,
-          "showLine": true,
-          "timestampMethod": "receiveTime"
-        }
-      ],
-      "xAxisVal": "timestamp",
-      "showXAxisLabels": true,
-      "showYAxisLabels": true,
-      "showLegend": true,
-      "legendDisplay": "floating",
-      "isSynced": true
+    "RosOut!nav_log": {
+      "searchTerms": [],
+      "minLogLevel": 1
     },
-    "Plot!wheel_speed": {
-      "paths": [
+    "Tab!main": {
+      "activeTabIdx": 0,
+      "tabs": [
         {
-          "value": "/wheel_speed/left_rpm.data",
-          "label": "Left wheel RPM",
-          "color": "#4ebfc5",
-          "enabled": true,
-          "showLine": true,
-          "timestampMethod": "receiveTime"
+          "title": "Bench & PID",
+          "layout": {
+            "direction": "column",
+            "splitPercentage": 16,
+            "first": {
+              "direction": "row",
+              "splitPercentage": 28,
+              "first": "Indicator!bench_health",
+              "second": "StateTransitions!bench_health"
+            },
+            "second": {
+              "direction": "column",
+              "splitPercentage": 74,
+              "first": {
+                "direction": "column",
+                "splitPercentage": 50,
+                "first": {
+                  "direction": "row",
+                  "splitPercentage": 50,
+                  "first": "Plot!bench_linear",
+                  "second": "Plot!bench_angular"
+                },
+                "second": {
+                  "direction": "row",
+                  "splitPercentage": 50,
+                  "first": "Plot!bench_wheel_rpm",
+                  "second": "Plot!bench_motor_cmd"
+                }
+              },
+              "second": "RosOut!bench_log"
+            }
+          }
         },
         {
-          "value": "/wheel_speed/right_rpm.data",
-          "label": "Right wheel RPM",
-          "color": "#efa65a",
-          "enabled": true,
-          "showLine": true,
-          "timestampMethod": "receiveTime"
+          "title": "Safety & Diagnostics",
+          "layout": {
+            "direction": "column",
+            "splitPercentage": 18,
+            "first": {
+              "direction": "row",
+              "splitPercentage": 28,
+              "first": "Indicator!safety_health",
+              "second": {
+                "direction": "row",
+                "splitPercentage": 65,
+                "first": "StateTransitions!safety_health",
+                "second": "Gauge!safety_battery"
+              }
+            },
+            "second": {
+              "direction": "column",
+              "splitPercentage": 68,
+              "first": {
+                "direction": "row",
+                "splitPercentage": 55,
+                "first": {
+                  "direction": "column",
+                  "splitPercentage": 42,
+                  "first": "DiagnosticSummary!safety_diag_sum",
+                  "second": {
+                    "direction": "row",
+                    "splitPercentage": 50,
+                    "first": "DiagnosticStatusPanel!safety_diag_mux",
+                    "second": "DiagnosticStatusPanel!safety_diag_wd"
+                  }
+                },
+                "second": {
+                  "direction": "column",
+                  "splitPercentage": 45,
+                  "first": "Plot!safety_battery",
+                  "second": "TopicGraph!safety_graph"
+                }
+              },
+              "second": {
+                "direction": "row",
+                "splitPercentage": 20,
+                "first": "RawMessages!safety_raw_health",
+                "second": {
+                  "direction": "row",
+                  "splitPercentage": 48,
+                  "first": "RawMessages!safety_raw_diag",
+                  "second": "RosOut!safety_log"
+                }
+              }
+            }
+          }
+        },
+        {
+          "title": "Operator Teleop",
+          "layout": {
+            "direction": "column",
+            "splitPercentage": 32,
+            "first": {
+              "direction": "row",
+              "splitPercentage": 40,
+              "first": "Indicator!teleop_health",
+              "second": {
+                "direction": "row",
+                "splitPercentage": 50,
+                "first": "Gauge!teleop_speed",
+                "second": "Gauge!teleop_battery"
+              }
+            },
+            "second": {
+              "direction": "row",
+              "splitPercentage": 55,
+              "first": "Plot!teleop_vel",
+              "second": "Plot!teleop_range"
+            }
+          }
+        },
+        {
+          "title": "Autonomy & Nav2 (Phase 2)",
+          "layout": {
+            "direction": "column",
+            "splitPercentage": 68,
+            "first": {
+              "direction": "row",
+              "splitPercentage": 68,
+              "first": "3D!nav_lidar",
+              "second": {
+                "direction": "column",
+                "splitPercentage": 24,
+                "first": "Indicator!nav_health",
+                "second": {
+                  "direction": "column",
+                  "splitPercentage": 52,
+                  "first": "DiagnosticSummary!nav_diag_sum",
+                  "second": "Plot!nav_range"
+                }
+              }
+            },
+            "second": {
+              "direction": "row",
+              "splitPercentage": 55,
+              "first": "Plot!nav_vel",
+              "second": "RosOut!nav_log"
+            }
+          }
         }
-      ],
-      "xAxisVal": "timestamp",
-      "showXAxisLabels": true,
-      "showYAxisLabels": true,
-      "showLegend": true,
-      "legendDisplay": "floating",
-      "isSynced": true
+      ]
     }
   },
   "globalVariables": {},
@@ -192,45 +662,5 @@
   "playbackConfig": {
     "speed": 1
   },
-  "layout": {
-    "direction": "column",
-    "splitPercentage": 75,
-    "first": {
-      "direction": "row",
-      "splitPercentage": 64,
-      "first": "3D!lidar",
-      "second": {
-        "direction": "column",
-        "splitPercentage": 25,
-        "first": {
-          "direction": "row",
-          "splitPercentage": 50,
-          "first": "RawMessages!sys_health",
-          "second": "RawMessages!diagnostics"
-        },
-        "second": {
-          "direction": "column",
-          "splitPercentage": 50,
-          "first": "Plot!battery",
-          "second": "Plot!range"
-        }
-      }
-    },
-    "second": {
-      "direction": "column",
-      "splitPercentage": 70,
-      "first": {
-        "direction": "row",
-        "splitPercentage": 66,
-        "first": {
-          "direction": "row",
-          "splitPercentage": 50,
-          "first": "Plot!linear",
-          "second": "Plot!angular"
-        },
-        "second": "Plot!wheel_speed"
-      },
-      "second": "RawMessages!diagnostics"
-    }
-  }
+  "layout": "Tab!main"
 }
