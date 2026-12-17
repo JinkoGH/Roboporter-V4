@@ -625,7 +625,7 @@
           }
         },
         {
-          "title": "Autonomy & Nav2 (Phase 2)",
+          "title": "Autonomy & Nav2",
           "layout": {
             "direction": "column",
             "splitPercentage": 68,
