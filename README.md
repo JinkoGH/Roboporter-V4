@@ -48,7 +48,10 @@ Roboporter-V4/
 ├── config/                         # Global system parameters, Foxglove layouts, and launch configs
 ├── docs/                           # Architecture diagrams, task lists, and project documentation
 ├── firmware/                       # Embedded MCU microcode
-│   └── arduino_mega_control/       # Arduino Mega 2560 R3 firmware (PID motor loops & encoder ISRs)
+│   ├── arduino_mega_control/                # Arduino Mega 2560 R3 firmware (PID motor loops & encoder ISRs)
+│   ├── arduino_mega_control_without_pid/    # Firmware variant without PID loops (open-loop ESC commands)
+│   ├── calibrate_pulse_width_rpm/           # ESC pulse-width vs RPM calibration sketch
+│   └── motor_bench_calibration/             # Motor bench test & calibration sketch
 ├── LICENSE                         # Project license
 ├── README.md                       # Project overview and setup instructions
 ├── src/                            # ROS 2 Colcon Workspace Source Directory

@@ -1,47 +1,42 @@
-#include <Arduino.h>
-#include <Servo.h>
-#include <stdlib.h>
-#include <math.h>
-
 Servo esc;
 const int escPin = 10;
 int pulseWidthUs = 1500;
 float targetRpm = 0.0;
 
-//编码器读取声明
+// Encoder reading declarations
 
 const int encoderPinA = 2;
 const int encoderPinB = 3;
-const float countPerCyle = 2048.0; // 每圈编码器计数
-// 这里用float是为了之后计算圈数时可以保留计算结果为浮点数而不会被截断
+const float countPerCyle = 2048.0; // Encoder counts per revolution
+// float is used here so that the revolution count can retain floating-point results later without being truncated
 
-// 中断会修改它；用有符号的 long，计数可以是负数。
+// The interrupt modifies this; use signed long so the count can be negative.
 volatile long encoderCount = 0;
 
-const unsigned long sampleIntervalMs = 50; // 每50毫秒采样和pid运算一次
-const unsigned long printIntervalMs = 100; // 每100毫秒串口打印一次
+const unsigned long sampleIntervalMs = 50; // Sample and run PID every 50 ms
+const unsigned long printIntervalMs = 100; // Print to serial every 100 ms
 
-unsigned long lastSampleMs = 0; // 上次采样和pid运算时刻
-unsigned long lastPrintMs = 0; // 上次串口打印时刻
-long lastCount = 0; // 上次的累计计数
-long lastCountCopy = 0; // 最近一次测得的累计计数，供串口打印
-float lastRpm = 0; // 最近一次测得的RPM，供串口打印
+unsigned long lastSampleMs = 0; // Last sample and PID computation time
+unsigned long lastPrintMs = 0; // Last serial print time
+long lastCount = 0; // Previous cumulative count
+long lastCountCopy = 0; // Most recently measured cumulative count, for serial printing
+float lastRpm = 0; // Most recently measured RPM, for serial printing
 
-// pid控制部分
+// PID control section
 const float kp = 0.5;
 const float ki = 0.0;
 const float kd = 0.0;
 float basePulseUs = 1500.0;
 float suggestedPulseUs = 1500.0;
 
-float integralRpmSeconds = 0.0; // 到目前为止累积了多少误差
-float previousRpm = 0.0; // 上一次测得的 RPM
-bool hasPreviousRpm = false; // 上一次的转速是否可用
+float integralRpmSeconds = 0.0; // Accumulated error so far
+float previousRpm = 0.0; // Previous measured RPM
+bool hasPreviousRpm = false; // Whether the previous RPM is valid
 
-//编码器判定正反转函数
+// Encoder direction detection function
 
-// 编码器向不同方向旋转时A高电平时读取到的B电位会有变化
-// 比如这里设置为A上升沿时读到B是高电平就是正转，低电平就是反转
+// When the encoder rotates in different directions, the B level read when A is HIGH changes.
+// For example, here it's set so that reading B as HIGH on A's rising edge means forward, LOW means reverse.
 void countPulse()
   {
   if (digitalRead(encoderPinB) == HIGH)
@@ -53,7 +48,7 @@ void countPulse()
   }
 }
 
-// 读取输入的rpm
+// Read the input RPM
 void readTargetRpm()
 {
   static char input[16];
@@ -70,7 +65,7 @@ void readTargetRpm()
   
   if (c == '\n')
   {
-    input[length] = '\0'; // 结束字符串
+    input[length] = '\0'; // Terminate string
     
     char *end;
     float value = strtod(input, &end);
@@ -90,8 +85,8 @@ void readTargetRpm()
     tooLong = true;
 }
 
-// rpm转脉宽
-float rpmToBasePulseUs(float requestedRpm) //目前还是占位，后续需要测试后写实际的转换公式
+// RPM to pulse width
+float rpmToBasePulseUs(float requestedRpm) // Currently a placeholder; an actual conversion formula needs to be written after testing
 {
   if (requestedRpm == 0.0)
     return 1500.0;
@@ -105,19 +100,19 @@ void setup() {
   esc.attach(escPin);
   esc.writeMicroseconds(pulseWidthUs);
   
-  //编码器setup
+  // Encoder setup
 
   pinMode(encoderPinA, INPUT);
   pinMode(encoderPinB, INPUT);
 
-  // 每次 A 相从 LOW 变成 HIGH，就执行一次 countPulse()。
+  // Every time phase A goes from LOW to HIGH, execute countPulse() once.
   attachInterrupt(digitalPinToInterrupt(encoderPinA),
                   countPulse, RISING);
 }
 
 void loop() 
 {
-  //readTargetRpm(); // 目前测试还是需要之前的读取逻辑，暂时不激活
+  //readTargetRpm(); // Currently still using the previous reading logic for testing, temporarily not activated
 
   if (Serial.available() > 0)
   {
@@ -147,7 +142,7 @@ void loop()
   unsigned long now = millis();
   unsigned long timeSinceLastSampleMs = now - lastSampleMs;
 
-  // 检测是否到该串口打印数据的时间
+  // Check whether it's time to print serial data
   if (now - lastPrintMs >= printIntervalMs)
   {
     Serial.print("Target: ");
@@ -164,17 +159,19 @@ void loop()
     lastPrintMs = now;
   }
 
-  // 检测是否到rpm和pid更新时间
+  // Check whether it's time to update RPM and PID
   if (timeSinceLastSampleMs < sampleIntervalMs)
   {
-    return; // 时间还没到，下一轮loop再检查
+    return; // Not time yet; check again on the next loop iteration
   }
 
-  //编码器loop部分
-  // 短暂关中断，避免复制计数时读到一半被改掉。
-  // 关中断时如果来了多个上升沿那在下一次处理中断的时候会把这几次中断合并成一次导致漏计
-  // 还有假如关中断时正好读到A出现上升沿，但还没判断B的电位，如果中断延迟太久，再等函数去读取B的时候它可能就已经变了
-  // 这时方向就可能判断错，所以关中断的区间要尽可能短
+  // Encoder loop section
+  // Briefly disable interrupts to avoid reading a half-modified count.
+  // If multiple rising edges arrive while interrupts are disabled, the next interrupt handling
+  // may merge them into one, causing missed counts.
+  // Also, if A has a rising edge just as interrupts are disabled but B's level hasn't been read yet,
+  // and the interrupt is delayed too long, B may have already changed by the time the function reads it.
+  // The direction could then be judged incorrectly, so the interrupt-disabled interval must be as short as possible.
   noInterrupts();
   long countCopy = encoderCount;
   interrupts();
@@ -183,12 +180,12 @@ void loop()
   float dtSeconds = timeSinceLastSampleMs / 1000.0;
   float rpm = (deltaCount / countPerCyle) * (60.0 / dtSeconds);
 
-  // pid部分
+  // PID section
   basePulseUs = rpmToBasePulseUs(targetRpm);
 
   if (targetRpm == 0.0 || basePulseUs < 0.0)
   {
-    // 目标为零或没有标定时，保持中位，并清掉上次的 PID 历史
+    // When target is zero or there is no calibration, stay at neutral and clear PID history
     suggestedPulseUs = 1500.0;
     integralRpmSeconds = 0.0;
     hasPreviousRpm = false;
@@ -196,22 +193,22 @@ void loop()
   else
   {
     float errorRpm = targetRpm - rpm;
-    float pUs = kp * errorRpm; // 计算kp影响的转速
+    float pUs = kp * errorRpm; // Calculate the speed contribution from kp
 
     float dUs = 0.0;
     if (hasPreviousRpm)
-      dUs = -kd * (rpm - previousRpm) / dtSeconds; // 计算kd影响的转速
+      dUs = -kd * (rpm - previousRpm) / dtSeconds; // Calculate the speed contribution from kd
 
-    // 正转只允许在中位以上，反转只允许在中位以下
-    // 根据目标方向确定脉宽范围
+    // Forward rotation only allows above neutral, reverse only allows below neutral
+    // Determine pulse width range based on target direction
     float lowUs  = (targetRpm > 0.0) ? 1500.0 : 1000.0;
     float highUs = (targetRpm > 0.0) ? 2000.0 : 1500.0;
 
-    // 先试算加上这一轮积分会怎样
+    // First try what adding this round of integral would do
     float nextIntegral = integralRpmSeconds + errorRpm * dtSeconds;
     float trialUs = basePulseUs + pUs + ki * nextIntegral + dUs;
 
-    // 如果积分只会把输出进一步推过限幅，就不累积这一轮
+    // If the integral would only push the output further past the limit, don't accumulate this round
     bool pushingPastLimit = (trialUs > highUs && errorRpm > 0.0) ||
                             (trialUs < lowUs  && errorRpm < 0.0);
     if (ki > 0.0 && !pushingPastLimit)

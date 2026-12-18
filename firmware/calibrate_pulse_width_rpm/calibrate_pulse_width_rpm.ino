@@ -1,31 +1,28 @@
-#include <Arduino.h>
-#include <Servo.h>
-
-// --- 引脚 ---
+// --- Pins ---
 constexpr uint8_t ESC_PIN = 10;
 constexpr uint8_t ENCODER_PIN_A = 2;
 constexpr uint8_t ENCODER_PIN_B = 3;
 
-// --- 扫描设置 ---
+// --- Sweep settings ---
 constexpr int MIN_PULSE_US = 1000;
 constexpr int NEUTRAL_PULSE_US = 1500;
 constexpr int MAX_PULSE_US = 2000;
 
-constexpr int PULSE_STEP_US = 5;                // 每步改变多少 µs
-constexpr unsigned long HOLD_TIME_MS = 5000;    // 每个脉宽保持多久
-constexpr uint8_t SWEEP_REPEATS = 1;            // 测试几个循环
+constexpr int PULSE_STEP_US = 5;                // How many µs to change per step
+constexpr unsigned long HOLD_TIME_MS = 5000;    // How long to hold each pulse width
+constexpr uint8_t SWEEP_REPEATS = 1;            // How many test cycles
 
-// --- 测速与输出设置 ---
+// --- Speed measurement and output settings ---
 constexpr float COUNTS_PER_REV = 2048.0f;
-constexpr int8_t ENCODER_SIGN = -1;  // +1 保留方向，-1 反转方向
+constexpr int8_t ENCODER_SIGN = -1;  // +1 keeps direction, -1 reverses direction
 constexpr unsigned long SAMPLE_INTERVAL_MS = 50;
 
-// true：同一脉宽保持期间的所有 RPM 样本取平均，只发一行。
-// false：每算出一次 RPM，就发一行。
+// true: average all RPM samples during the same pulse-width hold, output only one line.
+// false: output one line each time an RPM is calculated.
 constexpr bool OUTPUT_AVERAGE_RPM = false;
 
-// 默认 0：从改变脉宽后立即开始采样。
-// 例如改为 1000：前 1 秒等转速稳定，只采后 4 秒。
+// Default 0: start sampling immediately after changing pulse width.
+// For example, set to 1000: wait 1 second for speed to stabilize, then only sample the last 4 seconds.
 constexpr unsigned long SETTLE_TIME_MS = 0;
 
 static_assert(PULSE_STEP_US > 0, "Pulse step must be positive.");
@@ -41,7 +38,7 @@ constexpr int STEPS_PER_SWEEP = 2 * (FORWARD_STEPS + REVERSE_STEPS);
 
 Servo esc;
 
-// 只累计当前测速窗口内的计数，每次采样时读取并清零。
+// Only accumulate counts within the current speed measurement window; read and clear on each sample.
 volatile long encoderCount = 0;
 
 bool running = false;
@@ -172,7 +169,7 @@ void loop()
 
   if (!sampling && pulseElapsedMs >= SETTLE_TIME_MS)
   {
-    // 丢掉等待稳定期间的计数，从这里开启第一个测速窗口。
+    // Discard counts during the settle wait; start the first speed measurement window here.
     readAndClearEncoderCount();
     lastSampleMs = now;
     sampling = true;
@@ -203,7 +200,7 @@ void loop()
     return;
   }
 
-  // 当前脉宽结束，先输出它的结果，再切到下一档。
+  // Current pulse width finished; output its result first, then switch to the next step.
   if (OUTPUT_AVERAGE_RPM && rpmSampleCount > 0)
   {
     printRpm(pulseWidthUs, rpmSum / rpmSampleCount);
@@ -219,7 +216,7 @@ void loop()
       return;
     }
 
-    // 上一遍已经测过返回时的 1500 µs，下一遍从 1505 µs 开始。
+    // The previous sweep already tested 1500 µs on the way back; next sweep starts at 1505 µs.
     sweepStep = 0;
   }
 
